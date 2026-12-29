@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "intraday-quant"
+version = "0.1.0"
+description = "Intraday stock trading research: signals, risk rules and an honest backtester with costs."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyarrow",
+]
+
+[project.optional-dependencies]
+collector = ["yfinance"]
+dev = ["pytest", "ruff"]
+notebooks = ["matplotlib", "jupyterlab"]
+# optlib's Python package, for options signals (implied vol, expected move); needs a C++ compiler:
+optlib = ["optlib @ git+https://github.com/Salvonix/optlib-quant.git@v0.1.1"]
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["python"]
+
+[tool.ruff]
+line-length = 110
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

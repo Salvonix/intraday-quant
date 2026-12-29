@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+dist/
+build/
+
+# Collected market data (stored on the data branch, never in main)
+data/
+
+# Backtest and paper-trading output
+runs/
+
+# Broker credentials and local settings
+.env
+*.local.toml
+
+# IDEs and OS
+.vscode/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
