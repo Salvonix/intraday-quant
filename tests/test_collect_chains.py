@@ -164,3 +164,10 @@ def test_cli_chains_and_status(tmp_path, monkeypatch, capsys):
     assert cli.main(["status", "--root", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "Chain snapshots per session" in out and "2026-12-22" in out
+
+
+def test_spot_from_quote():
+    assert chains.spot_from_quote({"regularMarketPrice": 736.27, "bid": 736.2}) == 736.27
+    for bad in (None, {}, {"regularMarketPrice": None}, {"regularMarketPrice": 0}):
+        with pytest.raises(chains.ChainError):
+            chains.spot_from_quote(bad, "SPY")

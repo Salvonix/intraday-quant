@@ -129,6 +129,14 @@ def clean(chain: pd.DataFrame, moneyness: float = MONEYNESS, min_rows: int = MIN
 
 # ---------------------------------------------------------------- download
 
+def spot_from_quote(quote: dict | None, symbol: str = "") -> float:
+    """The stock's last price from the quote that comes with an option chain download."""
+    value = (quote or {}).get("regularMarketPrice")
+    if value is not None and float(value) > 0:
+        return float(value)
+    raise ChainError(f"{symbol} option chain came without a stock price")
+
+
 def fetch(symbol: str, now: pd.Timestamp, max_days: int = MAX_DAYS, attempts: int = 3,
           sleep: Callable[[float], None] = time.sleep) -> pd.DataFrame:
     """Download the calls and puts of every expiry kept (yfinance), with retries."""
@@ -149,11 +157,13 @@ def fetch(symbol: str, now: pd.Timestamp, max_days: int = MAX_DAYS, attempts: in
         raise RuntimeError(f"failed to download {what} after {attempts} attempts: {last}")
 
     tk = yf.Ticker(symbol)
-    spot = retry(lambda: float(tk.fast_info["last_price"]), f"{symbol} spot")
     expiries = expiries_to_keep(retry(lambda: list(tk.options), f"{symbol} expiries"), now, max_days)
+    chains = [(e, retry(lambda e=e: tk.option_chain(e), f"{symbol} chain {e}")) for e in expiries]
+    # The stock's price comes with each chain download (its "underlying" quote), so it is taken at the
+    # same moment as the options; Ticker.fast_info is deprecated in yfinance 1.9.
+    spot = spot_from_quote(chains[0][1].underlying if chains else None, symbol)
     frames = []
-    for e in expiries:
-        oc = retry(lambda e=e: tk.option_chain(e), f"{symbol} chain {e}")
+    for e, oc in chains:
         for side, raw in (("C", oc.calls), ("P", oc.puts)):
             if raw is not None and len(raw) > 0:
                 frames.append(side_frame(raw, side, e, now, spot))

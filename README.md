@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phase 1 (data) done; phase 2 under way: the bar signals are done, the options signals are next.
+> Status: phases 1 (data) and 2 (signals) done; phase 3 (backtester) under way.
 
 ## Plan
 
@@ -16,7 +16,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 |---|---|---|
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
-| 3. Backtester | | Bar-by-bar event loop, costs and slippage, a separate risk manager, walk-forward evaluation, attribution against SPY |
+| 3. Backtester | Started | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward windows (done); walk-forward parameter selection with the strategies |
 | 4. Strategies | | Opening range breakout, VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
 | 6. Polish | | Trade journal, design notes, limitations |
@@ -109,6 +109,32 @@ osig.summary(chain)
 osig.signal_table("data", "SPY")
 ```
 
+## Backtester
+
+`intraday.backtest` replays stored sessions minute by minute. A strategy only says what it wants; the risk manager decides how much; the engine decides when and at what price.
+
+- **Strategy:** `strategy(day, bars, history) -> {symbol: DataFrame}` with a `target` column (+1 long, -1 short, 0 flat) and optionally `stop`, one row per bar. The row of the bar stamped t may use bars up to t, because the engine acts on it **at the next bar's open**; a test changes later prices and checks the fill does not move.
+- **Risk manager** (`RiskManager`, configured capital, default 10,000 USD): size from the stop (0.5% of equity at risk), at most 25% of equity per symbol and 100% in total, long only by default (a cash account cannot short), one entry per symbol a day (which also keeps clear of Japan's 差金決済 rule for cash accounts), no entries after 15:30, and a 2% daily loss limit that closes everything and stops for the day.
+- **Engine:** fills at the next open with slippage and commission, works stops inside the bar (at the stop, or at the open on a gap through it), closes everything at the last bar's close. Equity carries from day to day.
+- **Costs:** moomoo Japan's US-stock fees, basic course by default (0.132% a side, capped at 22 USD; `moomoo_advanced()` for the per-share course), plus 2 basis points of slippage a side. Check the fees before trusting a result; they are in `backtest/costs.py` with the source.
+- **Data:** `load_sessions(root, symbols)` leaves out sessions the data checks reject (2026-12-24, for instance) and says why.
+- **Metrics:** return, Sharpe, drawdown, win rate, profit factor, commission and turnover (`metrics.summary`); beta, alpha and correlation against SPY's open-to-close return (`metrics.attribution`); rolling train/test windows (`metrics.walk_forward`).
+
+Costs decide most intraday results. Holding SPY from the open to the close on the 6 clean sessions from 2026-12-17 to 12-28 gives beta 0.98 against SPY, as it must, and alpha of -0.32% a day: two commissions of 0.132% plus slippage, every day. A strategy has to beat that before it earns anything.
+
+```python
+import pandas as pd
+from intraday import signals
+from intraday.backtest import RiskManager, metrics, run
+from intraday.backtest.data import load_sessions
+
+sessions, skipped = load_sessions("data", ["SPY", "QQQ", "AAPL"])
+def above_vwap(day, bars, history):          # long while above VWAP
+    return {s: pd.DataFrame({"target": (signals.vwap_distance(b) > 0).astype(int)}) for s, b in bars.items()}
+result = run(sessions, above_vwap, RiskManager(capital=10_000))
+metrics.summary(result), result.round_trips
+```
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -135,6 +161,7 @@ python/intraday/
   checks.py            data checks (errors and warnings per symbol and session)
   signals.py           bar signals without look-ahead
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
+  backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 scripts/
   local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch
