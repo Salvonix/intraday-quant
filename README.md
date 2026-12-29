@@ -39,6 +39,21 @@ Liquid names only, each with an active options market:
 
 `.github/workflows/collect.yml` runs every 10 minutes during the session and every 3 hours otherwise: bars on every run, a chain snapshot when one is due; new files are committed to the `data` branch, so `main` stays code-only. Yahoo keeps 7 days of 1-minute history, so the data is safe as long as one run a week succeeds. Each run's summary shows the coverage table. Run it by hand from Actions → Collect market data → Run workflow.
 
+### Chain snapshots from your own PC (Windows)
+
+GitHub runs scheduled workflows late or not at all when it is busy (on 2026-12-29 it took 2 of about 13 chain snapshots), and a missed snapshot cannot be downloaded later. `scripts/local_collect.ps1` therefore takes the chain snapshots from a PC, and the workflow stays as a backup. Bars stay with the workflow, whose backfill already copes with skipped runs, so the two never write the same file; each retries its push on top of the other's if they push at the same time.
+
+One-time setup, in the repository, with the `.venv` holding `pip install -e ".[collector]"`:
+
+```
+git fetch origin data
+git worktree add ..\intraday-quant-data data                                # the data branch, next to the repo
+powershell -ExecutionPolicy Bypass -File scripts\local_collect.ps1 -Force    # one snapshot now, to test
+powershell -ExecutionPolicy Bypass -File scripts\install_local_collector.ps1 # the scheduled task
+```
+
+The task (`intraday-quant chains`) starts the script every 10 minutes; the script exits at once unless the New York session is open (23:30–06:00 Tokyo, 22:30–05:00 in US summer; holidays and early closes from the calendar), then pulls the data branch, takes a snapshot when one is due, commits and pushes it. It runs while you are logged on and wakes the PC from sleep if wake timers are allowed (Power Options → Sleep → Allow wake timers). Log: `runs\local_collect_<year>-<month>.log`. Remove the task with `install_local_collector.ps1 -Remove`.
+
 `python -m intraday.collect check --root data` lists what is wrong with the stored data, per symbol and session, so a backtest never trades on bad data unknowingly. **Errors** (skip the session): a bar outside the session or off the minute grid, duplicate times, high/low not bounding open/close, over 5% of the session's minutes missing, a stale chain. **Warnings** (usable, with care): a few missing minutes, over 2% zero-volume bars, a one-minute move over 3%, fewer than 3 expiries, over 10% of implied vols outside 1%–300%, a chain spot more than 0.5% from the stock's bar close at that minute. Each run's summary includes the check. The first real finding: on the 2026-12-24 early close, Yahoo has no bars after 12:45 for the NYSE-listed symbols (SPY, IWM, JPM, XOM and the sector ETFs), while the Nasdaq-listed ones are complete.
 
 In Python:
@@ -121,6 +136,10 @@ python/intraday/
   signals.py           bar signals without look-ahead
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   collect/             collectors: python -m intraday.collect bars | chains | status | check
+scripts/
+  local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch
+  install_local_collector.ps1  the scheduled task that runs it every 10 minutes
+  opend_check.py               read-only check of moomoo OpenD
 tests/                 pytest suite
 .github/workflows/     CI and the scheduled collector
 ```
@@ -128,6 +147,6 @@ tests/                 pytest suite
 ## Limitations
 
 - Yahoo Finance keeps only about 7 days of 1-minute history, so the data set grows from the day collection starts. Option chains cannot be downloaded after the fact at all: a missed snapshot is lost.
-- GitHub runs scheduled workflows late or not at all when it is busy: on 2026-12-29 only 2 of about 13 chain snapshots were taken. Bars are backfilled; missed chain snapshots are not.
+- GitHub runs scheduled workflows late or not at all when it is busy: on 2026-12-29 only 2 of about 13 chain snapshots were taken. Bars are backfilled; missed chain snapshots are not, hence the local collector, which in turn depends on the PC being on.
 - Yahoo's option quotes are snapshots of a delayed feed, good for daily-scale signals (expected move, implied volatility, open interest), not for trading options intraday.
 - Backtests on today's large caps suffer from survivorship bias: companies that fell out of the index are missing.

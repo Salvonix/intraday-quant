@@ -6,7 +6,8 @@ name: Collect market data
 #  - option chains (SPY, QQQ): a snapshot only while the New York session is open and only if the
 #    last one is 25 minutes old, so runs every 10 minutes give one snapshot about every 30 minutes.
 # Cron is UTC: 13:04-21:54 covers 09:30-16:15 New York in summer (EDT) and winter (EST).
-# Files are committed to the data branch, so main stays code-only.
+# Files are committed to the data branch, so main stays code-only. scripts/local_collect.ps1 can also
+# take the chain snapshots from a PC (more reliable than this schedule); this workflow is the backup.
 on:
   schedule:
     - cron: "4,14,24,34,44,54 13-21 * * 1-5"   # session: chains (and bars)
@@ -67,7 +68,22 @@ jobs:
           for d in bars chains; do if [ -d "store/$d" ]; then git -C store add "$d"; fi; done
           if git -C store diff --cached --quiet; then echo "no new files"; exit 0; fi
           git -C store commit -q -m "data: $(date -u +%Y-%m-%dT%H:%MZ)"
-          git -C store push origin data
+          # The local collector (scripts/local_collect.ps1) may have pushed since the checkout. Then
+          # this run's files are put on top of the new tip: the two never write the same file.
+          for attempt in 1 2 3 4; do
+            if git -C store push -q origin data; then exit 0; fi
+            echo "push rejected (attempt $attempt); replaying this run's files on the latest data branch"
+            sleep $((5 * attempt))
+            files=$(git -C store diff --name-only --diff-filter=AM HEAD~1 HEAD)
+            tar -C store -cf "$RUNNER_TEMP/new.tar" $files
+            msg=$(git -C store log -1 --format=%s)
+            git -C store fetch -q --depth 1 origin data
+            git -C store reset -q --hard FETCH_HEAD
+            tar -C store -xf "$RUNNER_TEMP/new.tar"
+            git -C store add $files
+            git -C store commit -q -m "$msg"
+          done
+          echo "could not push to the data branch"; exit 1
 
       - name: Summary
         if: always()
