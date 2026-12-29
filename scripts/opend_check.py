@@ -113,11 +113,11 @@ def check_stock(quote: OpenQuoteContext, code: str) -> float | None:
 
 def check_options(quote: OpenQuoteContext, code: str, spot: float) -> None:
     title(f"Option expiries for {code} (first 5)")
-    expiries = show(*quote.get_option_expiration_date(code=code),
-                    columns=["strike_time", "option_expiry_date_distance"])
-    if expiries is None or expiries.empty:
+    ret, expiries = quote.get_option_expiration_date(code=code)
+    if ret != RET_OK or expiries.empty:
+        print(f"  error: {expiries}" if ret != RET_OK else "  (no expiries)")
         return
-    expiries = expiries.head(5)
+    show(ret, expiries.head(5), columns=["strike_time", "option_expiry_date_distance"])
     first = str(expiries["strike_time"].iloc[0])
 
     title(f"At-the-money options expiring {first} (spot {spot:.2f})")
