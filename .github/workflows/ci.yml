@@ -34,6 +34,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install
-        run: pip install -e ".[dev]"
+        # optlib builds from source (C++): the runners have a compiler and CMake
+        run: pip install -e ".[dev,optlib]"
       - name: Test
         run: pytest -q

@@ -15,7 +15,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 | Phase | Status | What |
 |---|---|---|
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
-| 2. Signals | Started | Bar signals (done) (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma) |
+| 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
 | 3. Backtester | | Bar-by-bar event loop, costs and slippage, a separate risk manager, walk-forward evaluation, attribution against SPY |
 | 4. Strategies | | Opening range breakout, VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
@@ -70,12 +70,36 @@ bars = pd.read_parquet(store.bars_path("data", "SPY", store.sessions("data", "SP
 signals.vwap_distance(bars), signals.breakout(bars), signals.regime(bars)
 ```
 
+### Options signals
+
+`intraday.options_signals` turns a chain snapshot into signals with optlib (v0.2.0: implied vol, Black-Scholes Greeks, realized-vol estimators).
+
+| Signal | What it measures |
+|---|---|
+| `term_structure` | Per expiry: the put-call-parity forward, and the at-the-money implied vol from the mids (optlib's solver, not Yahoo's IV column), per calendar year and per **trading** year |
+| `implied_trading_vol`, `expected_move` | Implied vol over a horizon (total variance interpolated in trading time), and the one-standard-deviation move it implies: spot x vol x sqrt(minutes / (252 x 390)) |
+| `realized_trading_vol`, `iv_rv_ratio` | Realized vol from bars (Yang-Zhang on daily bars, Rogers-Satchell on today's 1-minute bars) and implied over realized |
+| `gamma_exposure`, `gamma_flip` | Dealer gamma per strike in dollars per 1% move, and the price where its total changes sign |
+| `summary`, `signal_table` | Every signal for one snapshot; one row per stored snapshot, each built only from bars completed before it (`inputs_at`) |
+
+Two choices worth knowing:
+
+- **Trading time.** Option prices hold variance up to expiry, but the stock moves only while the market is open (and at the open's gap). Implied vols are therefore restated per trading year (same total variance, trading minutes only), so they compare directly with realized vol from bars and give an expected move for the rest of a session. Overnight and weekend gaps fall into the next session's minutes.
+- **Dealer gamma is an estimate.** It assumes dealers are long the calls and short the puts that customers hold, the usual simplification behind public GEX figures. Positive total: dealer hedging tends to damp moves; negative: to amplify them. The sign and the flip level are the signal, not the size.
+
+```python
+from intraday import options_signals as osig, store
+chain = store.load_chain("SPY", "data", at="2026-12-29 20:30Z")    # latest snapshot at or before then
+osig.summary(chain)
+osig.signal_table("data", "SPY")
+```
+
 ## Install and test
 
 Requires Python 3.11 or newer.
 
 ```
-pip install -e ".[dev]"                # add ,collector for Yahoo downloads, ,optlib for options signals
+pip install -e ".[dev,optlib]"         # add ,collector for Yahoo downloads; without optlib its tests are skipped
 pytest -q
 ruff check .
 ```
@@ -95,6 +119,7 @@ python/intraday/
   store.py             where data lives on disk; load_bars, load_chain, coverage
   checks.py            data checks (errors and warnings per symbol and session)
   signals.py           bar signals without look-ahead
+  options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 tests/                 pytest suite
 .github/workflows/     CI and the scheduled collector
@@ -103,5 +128,6 @@ tests/                 pytest suite
 ## Limitations
 
 - Yahoo Finance keeps only about 7 days of 1-minute history, so the data set grows from the day collection starts. Option chains cannot be downloaded after the fact at all: a missed snapshot is lost.
+- GitHub runs scheduled workflows late or not at all when it is busy: on 2026-12-29 only 2 of about 13 chain snapshots were taken. Bars are backfilled; missed chain snapshots are not.
 - Yahoo's option quotes are snapshots of a delayed feed, good for daily-scale signals (expected move, implied volatility, open interest), not for trading options intraday.
 - Backtests on today's large caps suffer from survivorship bias: companies that fell out of the index are missing.
