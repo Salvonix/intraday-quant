@@ -1,0 +1,76 @@
+name: Collect bars
+
+# Every run downloads the last 7 days of 1-minute bars for every symbol and stores the complete
+# sessions that are missing, so each run is safe to repeat and a skipped run costs nothing: the
+# next one fills the gap. GitHub often starts scheduled runs late or skips them, hence a run every
+# 3 hours; Yahoo keeps 7 days, so the data is safe as long as one run a week gets through.
+# Files are committed to the data branch, so main stays code-only.
+on:
+  schedule:
+    - cron: "41 */3 * * *"
+  workflow_dispatch:          # "Run workflow" button in the Actions tab
+
+permissions:
+  contents: write             # needed to push to the data branch
+
+concurrency:
+  group: collect              # never two runs writing the data branch at once
+  cancel-in-progress: false
+
+jobs:
+  bars:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: pip install -e ".[collector]"
+
+      # The data branch is checked out first, so the collector sees which sessions are stored.
+      - name: Check out the data branch
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin data > /dev/null; then
+            git fetch --depth 1 origin data
+            git worktree add -B data store FETCH_HEAD
+          else
+            # First run: create the data branch with no history shared with main.
+            git worktree add --detach store
+            git -C store checkout --orphan data
+            git -C store rm -rqf .
+          fi
+
+      - name: Collect
+        id: collect
+        continue-on-error: true   # still save whatever was stored, then fail at the end
+        run: python -m intraday.collect bars --root store
+
+      - name: Save to the data branch
+        run: |
+          set -euo pipefail
+          if [ ! -d store/bars ]; then echo "nothing stored"; exit 0; fi
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          git -C store add bars
+          if git -C store diff --cached --quiet; then echo "no new files"; exit 0; fi
+          git -C store commit -q -m "data: bars $(date -u +%Y-%m-%dT%H:%MZ)"
+          git -C store push origin data
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Bars stored per session (last 10)"
+            echo '```'
+            python -m intraday.collect status --root store
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail if the collector failed
+        if: steps.collect.outcome == 'failure'
+        run: exit 1

@@ -8,13 +8,13 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phase 1 under way: the repository, the NYSE calendar and the symbol list.
+> Status: phase 1 under way: the NYSE calendar, the symbol list and the 1-minute bar collector are done; option chains are next.
 
 ## Plan
 
 | Phase | Status | What |
 |---|---|---|
-| 1. Data | Started | NYSE calendar and symbol list; collectors for 1-minute bars and option chains, run on a schedule and stored on a `data` branch; data checks |
+| 1. Data | Started | NYSE calendar and symbol list (done); 1-minute bar collector, run on a schedule and stored on a `data` branch (done); option chain collector; data checks |
 | 2. Signals | | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma) |
 | 3. Backtester | | Bar-by-bar event loop, costs and slippage, a separate risk manager, walk-forward evaluation, attribution against SPY |
 | 4. Strategies | | Opening range breakout, VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
@@ -28,6 +28,21 @@ Liquid names only, each with an active options market:
 - **Index ETFs:** SPY (also the market benchmark), QQQ, IWM
 - **Stocks:** AAPL, MSFT, NVDA, AMZN, META, GOOGL, TSLA, AMD, JPM, XOM
 - **Sector ETFs** (collected for relative strength): XLK, XLY, XLC, XLF, XLE
+
+## Collecting data
+
+`python -m intraday.collect bars --root data` downloads the last 7 days of 1-minute bars for every symbol (Yahoo Finance, through yfinance) and stores each complete New York session as `data/bars/<YYYY-MM-DD>/<SYMBOL>.parquet`. Sessions already stored are skipped, and a stored session is replaced only if a new download has more bars, so the command is safe to run any number of times. Holidays and early closes come from the NYSE calendar; a session with under 95% of its bars is flagged as incomplete.
+
+`python -m intraday.collect status --root data` prints the bars stored per session and symbol (390 for a full day, 210 for an early close).
+
+`.github/workflows/collect.yml` runs the collector every 3 hours and commits new sessions to the `data` branch, so `main` stays code-only. Yahoo keeps 7 days of 1-minute history, so the data is safe as long as one run a week succeeds. Each run's summary shows the coverage table. Run it by hand from Actions → Collect bars → Run workflow.
+
+In Python:
+
+```python
+from intraday import store
+spy = store.load_bars("SPY", root="data")          # every stored session, oldest first
+```
 
 ## Install and test
 
@@ -49,8 +64,10 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Linux (Python 3.11 an
 python/intraday/
   market_calendar.py   NYSE trading days, holidays and early closes (no network)
   universe.py          the symbols collected and traded
+  store.py             where data lives on disk; load_bars, coverage
+  collect/             collectors: python -m intraday.collect bars | status
 tests/                 pytest suite
-.github/workflows/     CI
+.github/workflows/     CI and the scheduled collector
 ```
 
 ## Limitations
