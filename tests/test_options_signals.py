@@ -129,8 +129,14 @@ def test_gex_signs_follow_the_dealer_assumption():
     puts_only = osig.gamma_exposure(make_chain(oi_call=0))
     assert (calls_only["gex"] >= 0).all() and calls_only["gex"].sum() > 0
     assert (puts_only["gex"] <= 0).all() and puts_only["gex"].sum() < 0
-    both = osig.gamma_exposure(make_chain())
-    assert both["gex"].sum() == pytest.approx(calls_only["gex"].sum() + puts_only["gex"].sum(), rel=1e-9)
+    # Calls and puts add up strike by strike. (Not with equal open interest: call and put gamma are
+    # equal, so the total is zero up to rounding and a relative comparison with 0 means nothing.)
+    both = osig.gamma_exposure(make_chain(oi_call=1500, oi_put=1000))
+    calls = osig.gamma_exposure(make_chain(oi_call=1500, oi_put=0))
+    assert np.allclose(both["gex_calls"], calls["gex_calls"], rtol=1e-9)
+    assert np.allclose(both["gex_puts"], puts_only["gex_puts"], rtol=1e-9)
+    assert both["gex"].sum() == pytest.approx(calls["gex"].sum() + puts_only["gex"].sum(), rel=1e-9)
+    assert both["gex"].sum() == pytest.approx(calls["gex"].sum() / 3, rel=1e-9)        # 1500 - 1000 = 500
 
 
 def test_gex_peaks_at_the_money():
