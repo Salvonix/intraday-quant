@@ -1,13 +1,16 @@
-name: Collect bars
+name: Collect market data
 
-# Every run downloads the last 7 days of 1-minute bars for every symbol and stores the complete
-# sessions that are missing, so each run is safe to repeat and a skipped run costs nothing: the
-# next one fills the gap. GitHub often starts scheduled runs late or skips them, hence a run every
-# 3 hours; Yahoo keeps 7 days, so the data is safe as long as one run a week gets through.
+# Every run is safe to repeat, because GitHub often starts scheduled runs late or skips them:
+#  - bars: the last 7 days of 1-minute bars for every symbol; complete sessions that are missing
+#    are stored, so a skipped run costs nothing (Yahoo keeps 7 days);
+#  - option chains (SPY, QQQ): a snapshot only while the New York session is open and only if the
+#    last one is 25 minutes old, so runs every 10 minutes give one snapshot about every 30 minutes.
+# Cron is UTC: 13:04-21:54 covers 09:30-16:15 New York in summer (EDT) and winter (EST).
 # Files are committed to the data branch, so main stays code-only.
 on:
   schedule:
-    - cron: "41 */3 * * *"
+    - cron: "4,14,24,34,44,54 13-21 * * 1-5"   # session: chains (and bars)
+    - cron: "41 */3 * * *"                      # bars, every 3 hours, every day
   workflow_dispatch:          # "Run workflow" button in the Actions tab
 
 permissions:
@@ -18,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  bars:
+  collect:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,32 +48,37 @@ jobs:
             git -C store rm -rqf .
           fi
 
-      - name: Collect
-        id: collect
+      - name: Collect bars
+        id: bars
         continue-on-error: true   # still save whatever was stored, then fail at the end
         run: python -m intraday.collect bars --root store
+
+      - name: Collect option chains
+        id: chains
+        continue-on-error: true
+        run: python -m intraday.collect chains --root store
 
       - name: Save to the data branch
         run: |
           set -euo pipefail
-          if [ ! -d store/bars ]; then echo "nothing stored"; exit 0; fi
+          if [ ! -d store/bars ] && [ ! -d store/chains ]; then echo "nothing stored"; exit 0; fi
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898333+github-actions[bot]@users.noreply.github.com"
-          git -C store add bars
+          for d in bars chains; do if [ -d "store/$d" ]; then git -C store add "$d"; fi; done
           if git -C store diff --cached --quiet; then echo "no new files"; exit 0; fi
-          git -C store commit -q -m "data: bars $(date -u +%Y-%m-%dT%H:%MZ)"
+          git -C store commit -q -m "data: $(date -u +%Y-%m-%dT%H:%MZ)"
           git -C store push origin data
 
       - name: Summary
         if: always()
         run: |
           {
-            echo "### Bars stored per session (last 10)"
+            echo "### Stored per session (last 10)"
             echo '```'
             python -m intraday.collect status --root store
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Fail if the collector failed
-        if: steps.collect.outcome == 'failure'
+      - name: Fail if a collector failed
+        if: steps.bars.outcome == 'failure' || steps.chains.outcome == 'failure'
         run: exit 1

@@ -23,6 +23,10 @@ SECTORS = {
     "XOM": "XLE",
 }
 
+# Option chains collected for the options signals (expected move, implied vs realized vol,
+# dealer gamma): the two most liquid option markets, which also drive the market regime.
+CHAINS = ("SPY", "QQQ")
+
 # Everything that is traded.
 TRADED = ETFS + STOCKS
 
