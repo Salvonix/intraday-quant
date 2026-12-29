@@ -8,13 +8,13 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phase 1 under way: the NYSE calendar, the symbol list and the collectors for 1-minute bars and option chains are done; data checks are next.
+> Status: phase 1 done: the NYSE calendar, the symbol list, the collectors for 1-minute bars and option chains, and the data checks. Phase 2 (signals) is next.
 
 ## Plan
 
 | Phase | Status | What |
 |---|---|---|
-| 1. Data | Started | NYSE calendar and symbol list (done); collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch (done); data checks |
+| 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma) |
 | 3. Backtester | | Bar-by-bar event loop, costs and slippage, a separate risk manager, walk-forward evaluation, attribution against SPY |
 | 4. Strategies | | Opening range breakout, VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
@@ -38,6 +38,8 @@ Liquid names only, each with an active options market:
 `python -m intraday.collect chains --root data` takes an option chain snapshot for SPY and QQQ, as `data/chains/<YYYY-MM-DD>/<SYMBOL>_<HHMM>.parquet` (New York date and time). It does nothing outside the session (plus 15 minutes after the close, while these options still trade) or if the last snapshot is under 25 minutes old; `--force` takes one anyway. To keep the data small, it keeps expiries up to 21 days ahead and strikes within 8% of spot (`--max-days`, `--moneyness`), and it refuses a chain with no trade on the snapshot's own day (a holiday or pre-open download). The columns follow optlib's names, so optlib's smile tools accept a snapshot as it is.
 
 `.github/workflows/collect.yml` runs every 10 minutes during the session and every 3 hours otherwise: bars on every run, a chain snapshot when one is due; new files are committed to the `data` branch, so `main` stays code-only. Yahoo keeps 7 days of 1-minute history, so the data is safe as long as one run a week succeeds. Each run's summary shows the coverage table. Run it by hand from Actions → Collect market data → Run workflow.
+
+`python -m intraday.collect check --root data` lists what is wrong with the stored data, per symbol and session, so a backtest never trades on bad data unknowingly. **Errors** (skip the session): a bar outside the session or off the minute grid, duplicate times, high/low not bounding open/close, over 5% of the session's minutes missing, a stale chain. **Warnings** (usable, with care): a few missing minutes, over 2% zero-volume bars, a one-minute move over 3%, fewer than 3 expiries, over 10% of implied vols outside 1%–300%, a chain spot more than 0.5% from the stock's bar close at that minute. Each run's summary includes the check. The first real finding: on the 2026-12-24 early close, Yahoo has no bars after 12:45 for the NYSE-listed symbols (SPY, IWM, JPM, XOM and the sector ETFs), while the Nasdaq-listed ones are complete.
 
 In Python:
 
@@ -67,8 +69,9 @@ CI (`.github/workflows/ci.yml`) runs ruff and the tests on Linux (Python 3.11 an
 python/intraday/
   market_calendar.py   NYSE trading days, holidays and early closes (no network)
   universe.py          the symbols collected and traded
-  store.py             where data lives on disk; load_bars, coverage
-  collect/             collectors: python -m intraday.collect bars | chains | status
+  store.py             where data lives on disk; load_bars, load_chain, coverage
+  checks.py            data checks (errors and warnings per symbol and session)
+  collect/             collectors: python -m intraday.collect bars | chains | status | check
 tests/                 pytest suite
 .github/workflows/     CI and the scheduled collector
 ```
