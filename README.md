@@ -80,6 +80,8 @@ pytest -q
 ruff check .
 ```
 
+`.[broker]` installs moomoo's SDK. With moomoo OpenD running and logged in, `python scripts/opend_check.py` checks, read-only, what it gives the project: login state, the trading accounts (real and paper), a US quote and its update time (to confirm real-time data), and the at-the-money SPY options.
+
 `.[optlib]` builds optlib from source, so it needs a C++ compiler (Visual Studio 2022 or newer on Windows).
 
 CI (`.github/workflows/ci.yml`) runs ruff and the tests on Linux (Python 3.11 and 3.13) and Windows (3.13) on every push.
