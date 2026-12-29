@@ -8,14 +8,14 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phase 1 done: the NYSE calendar, the symbol list, the collectors for 1-minute bars and option chains, and the data checks. Phase 2 (signals) is next.
+> Status: phase 1 (data) done; phase 2 under way: the bar signals are done, the options signals are next.
 
 ## Plan
 
 | Phase | Status | What |
 |---|---|---|
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
-| 2. Signals | | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma) |
+| 2. Signals | Started | Bar signals (done) (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma) |
 | 3. Backtester | | Bar-by-bar event loop, costs and slippage, a separate risk manager, walk-forward evaluation, attribution against SPY |
 | 4. Strategies | | Opening range breakout, VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
@@ -49,6 +49,27 @@ spy = store.load_bars("SPY", root="data")          # every stored session, oldes
 chain = store.load_chain("SPY", root="data")       # the latest snapshot (or at=<time> for an earlier one)
 ```
 
+## Signals
+
+`intraday.signals` computes signals from 1-minute bars **without look-ahead**: a bar's timestamp is the start of its minute, and the value in the row of the 10:15 bar uses bars up to and including 10:15, so it is usable from 10:16. A test for every signal changes the bars after a given minute and checks that no earlier value moves.
+
+| Signal | What it measures |
+|---|---|
+| `vwap`, `vwap_distance` | Volume-weighted average price since the open (typical price), and how far the close is from it |
+| `opening_range`, `breakout` | High and low of the first 15 minutes (known once complete), and whether the close is above (+1), below (-1) or inside it |
+| `relative_volume` | Volume so far today against the average up to the same minute in past sessions (1.0 = normal) |
+| `realized_vol` | Annualized volatility of 1-minute returns over the last 30 bars |
+| `session_return` | Return since the open |
+| `daily_bars`, `gap`, `atr` | One row per session; opening gap against the previous close; average true range over 14 sessions (as a fraction of the close; use the previous row when trading) |
+| `regime` | The market's state from SPY: trend (+1 above VWAP and the opening range, -1 below both), return so far, realized vol |
+
+```python
+import pandas as pd
+from intraday import signals, store
+bars = pd.read_parquet(store.bars_path("data", "SPY", store.sessions("data", "SPY")[-1]))
+signals.vwap_distance(bars), signals.breakout(bars), signals.regime(bars)
+```
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -71,6 +92,7 @@ python/intraday/
   universe.py          the symbols collected and traded
   store.py             where data lives on disk; load_bars, load_chain, coverage
   checks.py            data checks (errors and warnings per symbol and session)
+  signals.py           bar signals without look-ahead
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 tests/                 pytest suite
 .github/workflows/     CI and the scheduled collector
