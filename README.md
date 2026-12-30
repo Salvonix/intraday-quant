@@ -198,6 +198,18 @@ python -m intraday.live --strategy orb-market --root ..\intraday-quant-data --re
 - **Stops** are watched by the runner (latest price and every completed bar's low or high) and executed at market when touched; the backtest fills them at the stop price, so live stop losses will be a little worse.
 - **Journal:** every wish, order, fill, stop and halt goes to `runs/live/<date>/<strategy>-<mode>.jsonl` (`intraday.live.journal.read` loads it), to compare each live day with the backtest of that day. Replaying 2026-12-23 with `orb-market`: 5 round trips and +15.92 USD (closing at 15:58), against +13.85 USD for the backtest (closing at 16:00), same trades.
 
+## Reports
+
+`python -m intraday.report` writes one HTML file that opens in a browser (no server; the chart library, TradingView's Lightweight Charts, loads from a CDN): the headline numbers, the equity curve, and a list of every trade; click a trade to see its session as 1-minute candles with VWAP, the 15-minute opening range, the previous close, the stop while the trade was open, and every buy and sell labelled with why it happened. Times are New York.
+
+```
+python -m intraday.report --root ..\intraday-quant-data --list                          # strategy short names
+python -m intraday.report --root ..\intraday-quant-data --strategy gap-fade-2-pre-market-volume-1x
+python -m intraday.report --root ..\intraday-quant-data --journal runs\live\2026-12-30\orb-market-dry.jsonl
+```
+
+The first form backtests the strategy (same costs and risk manager as `python -m intraday.strategies`; `--start`, `--end`, `--course`, `--capital`) and writes `runs/report-<name>.html`; `--journal` draws a live, paper, dry-run or replay day instead, to see what the runner did.
+
 ## Research
 
 `intraday.research.sessions` cuts each trading day of the all-session bars at five checkpoints (the end of the previous evening, 23:00, the end of the night, of the pre-market, of the regular session, New York time) and asks how far each session moves and whether one predicts the next; `python -m intraday.research.sessions --root ..\intraday-quant-data` prints the tables (`--window 15` measures checkpoints as a 15-minute VWAP, which removes the bid-ask bounce of thin nights). `notebooks/01-sessions.ipynb` is the same study with charts; it reads the data folder from `INTRADAY_DATA` (default `../../intraday-quant-data`).
@@ -234,6 +246,7 @@ python/intraday/
   strategies/          ORB, VWAPRevert, GammaRegime, Gap, RelativeStrength, IntradayMomentum, QuietBreakout,
                        the hold benchmark, compare() and walk_forward(); python -m intraday.strategies
   live/                runner (the live loop), broker (dry run, moomoo), feed (OpenD bars, replay), journal
+  report/              HTML reports of backtests and live journals: charts with every trade
   research/            sessions: how far each US session moves, and whether one predicts the next
 notebooks/             01-sessions: the sessions study with charts
   collect/             collectors: python -m intraday.collect bars | chains | allbars | status | check

@@ -38,9 +38,9 @@ from intraday.backtest.costs import CostModel, moomoo_basic
 from intraday.backtest.risk import RiskManager
 from intraday.market_calendar import NY
 
-TRADE_COLUMNS = ["ts", "symbol", "side", "qty", "price", "commission", "reason"]
+TRADE_COLUMNS = ["ts", "symbol", "side", "qty", "price", "commission", "reason", "stop"]
 ROUND_TRIP_COLUMNS = ["symbol", "direction", "entry_ts", "exit_ts", "qty", "entry_price", "exit_price",
-                      "commission", "pnl", "return", "exit_reason"]
+                      "commission", "pnl", "return", "exit_reason", "stop"]
 
 
 @dataclass
@@ -86,18 +86,18 @@ class _Session:
         return sum(abs(q) * self.last[s] for s, q in self.pos.items() if q)
 
     def _fill(self, ts, symbol: str, qty: int, raw_price: float, reason: str,
-              slip: bool = True) -> tuple[float, float]:
+              slip: bool = True, stop: float = math.nan) -> tuple[float, float]:
         side = 1 if qty > 0 else -1
         price = self.costs.fill_price(raw_price, side) if slip else raw_price
         fee = self.costs.commission(price, qty)
         self.cash -= qty * price + fee
         self.pos[symbol] = self.pos.get(symbol, 0) + qty
         self.trades.append(dict(ts=ts, symbol=symbol, side=side, qty=abs(qty), price=price,
-                                commission=fee, reason=reason))
+                                commission=fee, reason=reason, stop=stop))
         return price, fee
 
     def enter(self, ts, symbol: str, shares: int, raw_price: float, stop: float) -> None:
-        price, fee = self._fill(ts, symbol, shares, raw_price, "entry")
+        price, fee = self._fill(ts, symbol, shares, raw_price, "entry", stop=stop)
         self.open[symbol] = _Open(int(np.sign(shares)), abs(shares), ts, price, fee, stop)
         self.entries[symbol] = self.entries.get(symbol, 0) + 1
 
@@ -108,7 +108,8 @@ class _Session:
         pnl = o.direction * o.qty * (price - o.entry_price) - commission
         self.trips.append(dict(symbol=symbol, direction=o.direction, entry_ts=o.entry_ts, exit_ts=ts,
                                qty=o.qty, entry_price=o.entry_price, exit_price=price, commission=commission,
-                               pnl=pnl, **{"return": pnl / (o.qty * o.entry_price)}, exit_reason=reason))
+                               pnl=pnl, **{"return": pnl / (o.qty * o.entry_price)}, exit_reason=reason,
+                               stop=o.stop))
 
 
 def _minute_grid(bars: dict[str, pd.DataFrame]) -> tuple[pd.DatetimeIndex, dict[str, dict]]:

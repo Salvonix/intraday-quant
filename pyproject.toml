@@ -36,3 +36,6 @@ src = ["python", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"python/intraday/report/template.py" = ["E501"]     # HTML, CSS and JavaScript in a string

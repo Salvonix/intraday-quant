@@ -61,6 +61,20 @@ def round_two(root: str) -> dict:
     }
 
 
+def all_variants(root: str, options: bool = True) -> dict:
+    """Every variant the comparison runs, by name (the gamma and expected-move ones need optlib)."""
+    variants = dict(VARIANTS) | round_two(root)
+    if options:
+        variants |= {
+            "gamma regime (ORB if < 0, VWAP if > 0)": GammaRegime(root),
+            "ORB only when gamma < 0": GammaRegime(root, revert=None),
+            "VWAP revert only when gamma > 0": GammaRegime(root, trend=None),
+            "breakout when SPY expected move >= 0.8%": QuietBreakout(max_range_ratio=None,
+                                                                     min_expected_move=0.008, root=root),
+        }
+    return variants
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m intraday.strategies", description=__doc__.splitlines()[0])
     p.add_argument("--root", default="data")
@@ -82,15 +96,7 @@ def main(argv=None) -> int:
         print(f"  skipped {day}: {why}")
     if not sessions:
         return 1
-    variants = dict(VARIANTS) | round_two(a.root)
-    if not a.no_options:
-        variants.update({
-            "gamma regime (ORB if < 0, VWAP if > 0)": GammaRegime(a.root),
-            "ORB only when gamma < 0": GammaRegime(a.root, revert=None),
-            "VWAP revert only when gamma > 0": GammaRegime(a.root, trend=None),
-            "breakout when SPY expected move >= 0.8%": QuietBreakout(max_range_ratio=None,
-                                                                     min_expected_move=0.008, root=a.root),
-        })
+    variants = all_variants(a.root, options=not a.no_options)
     costs = (moomoo_basic if a.course == "basic" else moomoo_advanced)(a.slippage)
     returns: dict = {}
     table = compare(sessions, variants, RiskManager(capital=a.capital), costs, returns_out=returns)
