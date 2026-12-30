@@ -112,9 +112,12 @@ class _Session:
 
 
 def _minute_grid(bars: dict[str, pd.DataFrame]) -> tuple[pd.DatetimeIndex, dict[str, dict]]:
-    rows = {s: {pd.Timestamp(t): i for i, t in enumerate(b["ts"])} for s, b in bars.items()}
-    grid = sorted(set().union(*[r.keys() for r in rows.values()])) if rows else []
-    return pd.DatetimeIndex(grid), rows
+    """Every bar time of any symbol (sorted), and per symbol a map from bar time to row."""
+    keys = {s: pd.DatetimeIndex(pd.to_datetime(b["ts"], utc=True)).as_unit("ns").asi8
+            for s, b in bars.items()}
+    rows = {s: dict(zip(k.tolist(), range(len(k)), strict=True)) for s, k in keys.items()}
+    grid = np.unique(np.concatenate(list(keys.values()))) if keys else np.array([], dtype="int64")
+    return pd.to_datetime(grid, utc=True, unit="ns"), rows
 
 
 def run_session(day: date, bars: dict[str, pd.DataFrame], wishes: dict[str, pd.DataFrame], cash: float,
@@ -124,12 +127,20 @@ def run_session(day: date, bars: dict[str, pd.DataFrame], wishes: dict[str, pd.D
     grid, rows = _minute_grid(bars)
     start_equity = cash
     curve = []
+    # numpy views once per session: row access through pandas in the minute loop is the slow part
+    ohlc = {s: b[["open", "high", "low", "close"]].to_numpy(float) for s, b in bars.items()}
+    want = {}
+    for s, w in wishes.items():
+        if s in bars:
+            t = np.sign(np.nan_to_num(w["target"].to_numpy(float)))
+            st_ = w["stop"].to_numpy(float) if "stop" in w else np.full(len(w), np.nan)
+            want[s] = (t.astype(int), st_)
     for k, ts in enumerate(grid):
+        key = ts.value
         last_bar = k == len(grid) - 1
-        here = [s for s in bars if ts in rows[s]]
+        here = [s for s in bars if key in rows[s]]
         for s in here:
-            bar = bars[s].iloc[rows[s][ts]]
-            o, h, lo, c = (float(bar[x]) for x in ("open", "high", "low", "close"))
+            o, h, lo, c = ohlc[s][rows[s][key]]
             # 1. orders from the previous minute, at this open
             order = st.pending.pop(s, None)
             if order is not None:
@@ -166,17 +177,16 @@ def run_session(day: date, bars: dict[str, pd.DataFrame], wishes: dict[str, pd.D
         late = ts.tz_convert(NY).time() >= risk.no_entry_after
         committed = st.gross()          # USD in positions, plus entries ordered this minute
         for s in here:
-            w = wishes.get(s)
-            if w is None or s in st.done:
+            if s not in want or s in st.done:
                 continue
-            row = w.iloc[rows[s][ts]]
-            target = int(np.sign(row["target"])) if pd.notna(row["target"]) else 0
+            i = rows[s][key]
+            target = int(want[s][0][i])
             pos = st.open.get(s)
             if pos is not None:
                 if target != pos.direction:
                     st.pending[s] = ("exit", "signal")
             elif target != 0 and not late and st.entries.get(s, 0) < risk.max_entries_per_symbol:
-                stop = float(row["stop"]) if "stop" in w and pd.notna(row["stop"]) else math.nan
+                stop = float(want[s][1][i])
                 shares = risk.shares(target, st.last[s], stop, equity, committed)
                 if shares:
                     st.pending[s] = ("enter", shares, stop)

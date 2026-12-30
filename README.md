@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phases 1 (data) and 2 (signals) done; phase 3 (backtester) under way.
+> Status: phases 1 (data) and 2 (signals) done; the backtester and the first strategy (opening range breakout) are in; results so far rest on a handful of sessions.
 
 ## Plan
 
@@ -17,7 +17,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
 | 3. Backtester | Started | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward windows (done); walk-forward parameter selection with the strategies |
-| 4. Strategies | | Opening range breakout, VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
+| 4. Strategies | Started | Opening range breakout (done), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
 | 6. Polish | | Trade journal, design notes, limitations |
 
@@ -135,6 +135,23 @@ result = run(sessions, above_vwap, RiskManager(capital=10_000))
 metrics.summary(result), result.round_trips
 ```
 
+## Strategies
+
+`intraday.strategies` holds the strategies; each trades stocks and ETFs (options only inform them), long only by default.
+
+**Opening range breakout** (`ORB`): the high and low of the first 15 minutes form the range; the first close above it is a buy (the next minute's open), with the stop at the range low and a take-profit at 2 times the risk; flat by the close either way, one try per symbol a day. Variants: a 30-minute range, holding to the close, the stop at the range's midpoint, and filters at the breakout minute: range width, relative volume, and the market's direction (SPY above its VWAP and its own range). `sides="both"` adds the mirror-image short.
+
+`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark. Options: `--capital`, `--course basic|advanced`, `--slippage`. On the first 6 clean sessions (2026-12-17 to 12-28), with 10,000 USD and moomoo's basic course:
+
+| Variant | Round trips | Return | Before costs | Commission (USD) |
+|---|---|---|---|---|
+| hold SPY | 6 | +0.55% | +0.95% | 35 |
+| ORB 15m, 2R | 39 | +0.90% | +3.06% | 185 |
+| ORB 15m, 2R, with market | 22 | +1.67% | +2.90% | 113 |
+| ORB 15m, 2R, stop at mid | 50 | -0.72% | +2.61% | 256 |
+
+Six sessions in a rising week prove nothing about an edge; what they do show is the cost structure: commission and slippage took two thirds of the plain breakout's gross result, and the market filter kept most of the gross with half the trades. Whether that holds is for the walk-forward test once months of data exist.
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -162,6 +179,7 @@ python/intraday/
   signals.py           bar signals without look-ahead
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
+  strategies/          ORB, the hold benchmark, compare(); python -m intraday.strategies
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 scripts/
   local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch

@@ -1,0 +1,123 @@
+import math
+from datetime import date, time
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from intraday import store
+from intraday.backtest import RiskManager, run
+from intraday.backtest.costs import zero_cost
+from intraday.strategies import ORB, Hold
+from intraday.strategies import __main__ as cli
+from intraday.strategies.evaluate import compare
+
+NY = "America/New_York"
+RISK = RiskManager(capital=10_000, max_position=1.0, risk_per_trade=1.0, max_daily_loss=0.5,
+                   no_entry_after=time(16, 0))
+
+
+def bars(closes, day="2026-12-22", volume=1000):
+    closes = np.asarray(closes, float)
+    ts = pd.date_range(f"{day} 09:30", periods=len(closes), freq="1min", tz=NY).tz_convert("UTC")
+    opens = np.r_[closes[0], closes[:-1]]
+    return pd.DataFrame({"ts": ts, "open": opens, "high": np.maximum(opens, closes),
+                         "low": np.minimum(opens, closes), "close": closes, "volume": volume})
+
+
+def path(after, start=100.0):
+    """15 minutes swinging between 99 and 101, then ``after`` (the rest of the session)."""
+    rng = np.tile([99.0, 101.0, 100.0], 5)
+    after = np.r_[after, np.full(max(375 - len(after), 0), after[-1])]
+    return np.r_[rng, after][:390]
+
+
+RALLY = path(np.linspace(100.5, 110, 375))          # breaks out at 101.x and keeps going
+FADE = path(np.r_[np.linspace(100.5, 101.5, 10), np.linspace(101.5, 98, 365)])  # breaks out, then fails
+
+
+def test_breakout_entry_stop_and_target():
+    w = ORB(reward=2.0).wishes(bars(RALLY), [])
+    first = int(np.argmax(w["target"].to_numpy() != 0))
+    assert first >= 15 and RALLY[first] > 101 and RALLY[first - 1] <= 101    # first close above the range
+    assert (w["target"].iloc[:first] == 0).all()
+    assert w["stop"].iloc[first] == 99.0                                          # the range low
+    take = RALLY[first] + 2 * (RALLY[first] - 99.0)
+    hit = int(np.argmax(RALLY >= take))
+    assert (w["target"].iloc[first:hit] == 1).all() and (w["target"].iloc[hit:] == 0).all()
+
+
+def test_hold_to_close_and_mid_stop():
+    w = ORB(reward=math.inf).wishes(bars(RALLY), [])
+    assert w["target"].iloc[-1] == 1
+    assert ORB(stop="mid").wishes(bars(RALLY), [])["stop"].dropna().iloc[0] == 100.0
+
+
+def test_long_only_by_default_and_short_with_both():
+    down = path(np.linspace(99.5, 92, 375))
+    assert (ORB().wishes(bars(down), [])["target"] == 0).all()
+    w = ORB(sides="both").wishes(bars(down), [])
+    assert (w["target"] == -1).any() and w["stop"].dropna().iloc[0] == 101.0
+
+
+def test_wide_range_filter():
+    assert (ORB(max_width=0.01).wishes(bars(RALLY), [])["target"] == 0).all()     # range is 2% wide
+    assert (ORB(max_width=0.03).wishes(bars(RALLY), [])["target"] != 0).any()
+
+
+def test_relative_volume_filter():
+    busy_history = [bars(RALLY, "2026-12-21", volume=5000)]
+    assert (ORB(min_rvol=1.5).wishes(bars(RALLY), busy_history)["target"] == 0).all()
+    quiet_history = [bars(RALLY, "2026-12-21", volume=200)]
+    assert (ORB(min_rvol=1.5).wishes(bars(RALLY), quiet_history)["target"] != 0).any()
+
+
+def test_market_filter_follows_spy():
+    up = {"SPY": bars(RALLY), "AAPL": bars(RALLY)}
+    down = {"SPY": bars(path(np.linspace(99.5, 92, 375))), "AAPL": bars(RALLY)}
+    assert (ORB(with_market=True)(None, up, {})["AAPL"]["target"] != 0).any()
+    assert (ORB(with_market=True)(None, down, {})["AAPL"]["target"] == 0).all()
+    assert "SPY" not in ORB()(None, up, {})                                         # the market is not traded
+
+
+def test_no_look_ahead():
+    """Wishes up to minute k do not depend on prices after k."""
+    base = bars(FADE)
+    full = ORB().wishes(base, [])
+    for k in (20, 60, 200):
+        changed = base.copy()
+        changed.loc[k + 1:, ["open", "high", "low", "close"]] *= 1.3
+        assert full.iloc[:k + 1].equals(ORB().wishes(changed, []).iloc[:k + 1])
+
+
+def test_backtest_wins_on_a_rally_and_stops_on_a_fade():
+    win = run([(date(2026, 12, 22), {"SPY": bars(RALLY), "X": bars(RALLY)})], ORB(), RISK, zero_cost())
+    assert win.round_trips["exit_reason"].iloc[0] == "signal" and win.daily["pnl"].iloc[0] > 0
+    loss = run([(date(2026, 12, 22), {"SPY": bars(FADE), "X": bars(FADE)})], ORB(), RISK, zero_cost())
+    rt = loss.round_trips.iloc[0]
+    assert rt["exit_reason"] == "stop" and rt["exit_price"] == pytest.approx(99.0)
+
+
+def test_hold_benchmark():
+    w = Hold("SPY")(None, {"SPY": bars(RALLY)}, {})
+    assert (w["SPY"]["target"] == 1).all()
+    assert Hold("QQQ")(None, {"SPY": bars(RALLY)}, {}) == {}
+
+
+def test_compare_table():
+    sessions = [(date(2026, 12, d), {"SPY": bars(RALLY, f"2026-12-{d}"), "X": bars(RALLY, f"2026-12-{d}")})
+                for d in (21, 22, 23)]
+    t = compare(sessions, {"hold": Hold(), "orb": ORB()}, RISK)
+    assert list(t.index) == ["hold", "orb"] and t.loc["orb", "round_trips"] == 3
+    assert (t["gross_return"] >= t["total_return"]).all()               # costs only take away
+
+
+def test_cli(tmp_path, capsys):
+    for d in ("2026-12-21", "2026-12-22"):
+        for s in ("SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "TSLA", "AMD", "JPM",
+                  "XOM"):
+            store.write_parquet(bars(RALLY, d), store.bars_path(tmp_path, s, pd.Timestamp(d).date()))
+    assert cli.main(["--root", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "2 sessions" in out and "ORB 15m, 2R" in out and "hold SPY" in out
+    assert cli.main(["--root", str(tmp_path / "empty")]) == 1

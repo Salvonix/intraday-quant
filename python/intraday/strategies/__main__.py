@@ -1,0 +1,61 @@
+"""Compare the strategies on the stored sessions.
+
+    python -m intraday.strategies --root data
+    python -m intraday.strategies --root data --capital 10000 --course advanced --slippage 2
+
+Trades the index ETFs and the stocks of intraday.universe (SPY doubles as the market), on the
+sessions the data checks accept, and prints one row per variant (see intraday.strategies.evaluate).
+"""
+from __future__ import annotations
+
+import argparse
+import math
+
+import pandas as pd
+
+from intraday import universe
+from intraday.backtest import RiskManager
+from intraday.backtest.costs import moomoo_advanced, moomoo_basic
+from intraday.backtest.data import load_sessions
+from intraday.strategies import ORB, Hold
+from intraday.strategies.evaluate import compare
+
+VARIANTS = {
+    "hold SPY (benchmark)": Hold("SPY"),
+    "ORB 15m, 2R": ORB(),
+    "ORB 15m, to the close": ORB(reward=math.inf),
+    "ORB 30m, 2R": ORB(minutes=30),
+    "ORB 15m, 2R, stop at mid": ORB(stop="mid"),
+    "ORB 15m, 2R, with market": ORB(with_market=True),
+    "ORB 15m, 2R, rel. volume >= 1.5": ORB(min_rvol=1.5),
+}
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="python -m intraday.strategies", description=__doc__.splitlines()[0])
+    p.add_argument("--root", default="data")
+    p.add_argument("--capital", type=float, default=10_000.0)
+    p.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
+    p.add_argument("--slippage", type=float, default=2.0, help="basis points per side")
+    a = p.parse_args(argv)
+
+    symbols = list(dict.fromkeys(universe.ETFS + universe.STOCKS))
+    sessions, skipped = load_sessions(a.root, symbols)
+    print(f"{len(sessions)} sessions: {', '.join(str(d) for d, _ in sessions)}")
+    for day, why in skipped:
+        print(f"  skipped {day}: {why}")
+    if not sessions:
+        return 1
+    costs = (moomoo_basic if a.course == "basic" else moomoo_advanced)(a.slippage)
+    table = compare(sessions, VARIANTS, RiskManager(capital=a.capital), costs)
+    pct = ["total_return", "gross_return", "max_drawdown", "win_rate", "alpha"]
+    shown = table.copy()
+    shown[pct] = (shown[pct] * 100).round(2)
+    with pd.option_context("display.width", 200, "display.max_columns", 20):
+        print(shown.round(2).rename(columns={c: c + " %" for c in pct}).to_string())
+    print("\nA few weeks of sessions: differences between rows are mostly noise.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

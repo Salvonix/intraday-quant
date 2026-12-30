@@ -21,7 +21,14 @@ from intraday.market_calendar import NY
 
 def _minute_of_session(bars: pd.DataFrame) -> pd.Series:
     """Minutes since the open: 0 for the 09:30 bar."""
-    ny = pd.to_datetime(bars["ts"], utc=True).dt.tz_convert(NY)
+    ts = pd.to_datetime(bars["ts"], utc=True)
+    if len(ts):
+        first, last = ts.iloc[0].tz_convert(NY), ts.iloc[-1].tz_convert(NY)
+        if first.date() == last.date() and first.utcoffset() == last.utcoffset():
+            # one session (the usual case): a subtraction, much faster than converting every bar
+            open_ = (first.normalize() + pd.Timedelta(hours=9, minutes=30)).tz_convert("UTC")
+            return ((ts - open_) // pd.Timedelta(minutes=1)).astype(int)
+    ny = ts.dt.tz_convert(NY)
     return ((ny.dt.hour * 60 + ny.dt.minute) - (9 * 60 + 30)).astype(int)
 
 
