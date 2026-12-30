@@ -24,10 +24,15 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $Name = "intraday-quant chains"
+$AllName = "intraday-quant allbars"
 
 if ($Remove) {
-    Unregister-ScheduledTask -TaskName $Name -Confirm:$false
-    Write-Host "Removed the scheduled task '$Name'."
+    foreach ($n in @($Name, $AllName)) {
+        if (Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $n -Confirm:$false
+            Write-Host "Removed the scheduled task '$n'."
+        }
+    }
     return
 }
 
@@ -51,6 +56,18 @@ Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Settin
     -Description "intraday-quant: SPY/QQQ option-chain snapshots while the US market is open, pushed to the data branch" |
     Out-Null
 
+# Once a day at 15:07 Tokyo, when the previous New York day is over (midnight New York is 14:00
+# Tokyo in winter, 13:00 in summer): every session's 1-minute bars from OpenD, for the last 5 days.
+$allAction = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $Repo `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -AllBars"
+$allTrigger = New-ScheduledTaskTrigger -Daily -At "15:07"
+$allSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName $AllName -Action $allAction -Trigger $allTrigger -Settings $allSettings -Force `
+    -Description "intraday-quant: every session's 1-minute bars from moomoo OpenD, pushed to the data branch" |
+    Out-Null
+
 Write-Host "Registered '$Name': every $EveryMinutes minutes, collecting only while the US market is open."
+Write-Host "Registered '$AllName': daily at 15:07 (needs OpenD running then; catches up 5 days if missed)."
 Write-Host "Run it now:  Start-ScheduledTask -TaskName '$Name'"
 Write-Host "Log:         $(Join-Path $Repo 'runs')\local_collect_<year>-<month>.log"

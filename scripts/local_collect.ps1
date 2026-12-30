@@ -32,6 +32,14 @@
 .PARAMETER Python
     The Python with intraday-quant installed (and its collector extra). Default: the repository's .venv.
 
+.PARAMETER AllBars
+    Instead of chains: download the 1-minute bars of every session (night, pre-market, regular,
+    after-hours) from OpenD for the last -Days days, store the finished New York days and push them
+    (python -m intraday.collect allbars). Needs moomoo OpenD running and logged in. Runs once a day.
+
+.PARAMETER Days
+    With -AllBars: how many days back to download (default 5; 60 for the first backfill).
+
 .PARAMETER Force
     Take a snapshot now even if the market is closed or the last snapshot is recent (for testing).
 
@@ -42,7 +50,9 @@ param(
     [string]$Repo = (Split-Path -Parent $PSScriptRoot),
     [string]$Store = "",
     [string]$Python = "",
-    [switch]$Force
+    [switch]$Force,
+    [switch]$AllBars,
+    [int]$Days = 5
 )
 
 # Native commands (git, python) write progress to stderr; "Stop" would turn that into errors in
@@ -76,7 +86,8 @@ if (-not (Test-Path $Python)) {
     Write-Log "error: Python not found at $Python (set -Python)"
     exit 1
 }
-if (-not $Force) {
+$What = if ($AllBars) { "allbars" } else { "chains" }
+if (-not $Force -and -not $AllBars) {
     & $Python -c "import sys, pandas as pd; from intraday.collect.chains import market_open; sys.exit(0 if market_open(pd.Timestamp.now(tz='UTC')) else 3)"
     if ($LASTEXITCODE -eq 3) { exit 0 }                    # closed: nothing to do, nothing to log
     if ($LASTEXITCODE -ne 0) {
@@ -100,28 +111,29 @@ if ((Invoke-StoreGit pull --rebase -q origin data) -ne 0) {
 
 # ------------------------------------------------------------------ 3. collect
 
-$cmd = @("-m", "intraday.collect", "chains", "--root", $Store)
-if ($Force) { $cmd += "--force" }
+$cmd = @("-m", "intraday.collect", $What, "--root", $Store)
+if ($AllBars) { $cmd += @("--days", "$Days") }
+elseif ($Force) { $cmd += "--force" }
 $out = & $Python @cmd 2>&1
 $collected = $LASTEXITCODE
 foreach ($l in $out) { if ("$l".Trim()) { Write-Log "  $l" } }
-if ($collected -ne 0) { Write-Log "error: the chains collector failed (exit $collected)" }
+if ($collected -ne 0) { Write-Log "error: the $What collector failed (exit $collected)" }
 
 # ------------------------------------------------------------------ 4. commit and push
 
-if (-not (Test-Path (Join-Path $Store "chains"))) { exit $collected }
-Invoke-StoreGit add chains | Out-Null
+if (-not (Test-Path (Join-Path $Store $What))) { exit $collected }
+Invoke-StoreGit add $What | Out-Null
 & git -C $Store diff --cached --quiet
 if ($LASTEXITCODE -eq 0) { exit $collected }               # no new snapshot
 
 $stamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mmZ")
-if ((Invoke-StoreGit commit -q -m "data: chains $stamp (local)") -ne 0) {
+if ((Invoke-StoreGit commit -q -m "data: $What $stamp (local)") -ne 0) {
     Write-Log "error: commit failed"
     exit 1
 }
 for ($attempt = 1; $attempt -le 4; $attempt++) {
     if ((Invoke-StoreGit push -q origin data) -eq 0) {
-        Write-Log "pushed chains $stamp"
+        Write-Log "pushed $What $stamp"
         exit $collected
     }
     # GitHub's workflow pushed in between: put this commit on top of it (different files, no conflict).

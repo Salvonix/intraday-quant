@@ -54,6 +54,12 @@ powershell -ExecutionPolicy Bypass -File scripts\install_local_collector.ps1 # t
 
 The task (`intraday-quant chains`) starts the script every 10 minutes; the script exits at once unless the New York session is open (23:30–06:00 Tokyo, 22:30–05:00 in US summer; holidays and early closes from the calendar), then pulls the data branch, takes a snapshot when one is due, commits and pushes it. It runs while you are logged on and wakes the PC from sleep if wake timers are allowed (Power Options → Sleep → Allow wake timers). Log: `runs\local_collect_<year>-<month>.log`. Remove the task with `install_local_collector.ps1 -Remove`.
 
+### Every session, from moomoo OpenD
+
+Since 2026-12 US stocks trade nearly around the clock: a night session (20:00-04:00 New York, 10:00-18:00 Tokyo in winter), the pre-market (04:00-09:30), the regular session and after-hours (16:00-20:00). Yahoo has only the regular session; moomoo OpenD has all of them, about two months back. `python -m intraday.collect allbars --root data --days 60` downloads them for the index ETFs and the 10 stocks and stores each finished New York day as `allbars/<YYYY-MM-DD>/<SYMBOL>.parquet`, with a `session` column (`overnight`, `pre`, `regular`, `post`); a night crosses midnight, so it is the end of one file and the start of the next (`collect.allbars.load_allbars` joins them). Runs are safe to repeat. `scripts/local_collect.ps1 -AllBars` does it and pushes to the data branch; `install_local_collector.ps1` registers it to run daily at 15:07 Tokyo, after midnight in New York, with OpenD running. `scripts/night_check.py` is the read-only look that started it: per hour, volume and 1-minute range, and the spread now.
+
+What the first look found (2026-11-01 to 12-29): the night session trades 100 to 1,500 times less volume a minute than the regular session (NVDA and QQQ about 100x, AAPL about 1,400x), moves 1 to 8 basis points a minute against 5 to 16, and quotes tight spreads (1-2 bp) but only a few shares at the best price. The pre-market is far more active than the night. With about 26 bp of commission per round trip, only moves of hours could pay at night: a research question for this data, not something to trade yet.
+
 `python -m intraday.collect check --root data` lists what is wrong with the stored data, per symbol and session, so a backtest never trades on bad data unknowingly. **Errors** (skip the session): a bar outside the session or off the minute grid, duplicate times, high/low not bounding open/close, over 5% of the session's minutes missing, a stale chain. **Warnings** (usable, with care): a few missing minutes, over 2% zero-volume bars, a one-minute move over 3%, fewer than 3 expiries, over 10% of implied vols outside 1%–300%, a chain spot more than 0.5% from the stock's bar close at that minute. Each run's summary includes the check. The first real finding: on the 2026-12-24 early close, Yahoo has no bars after 12:45 for the NYSE-listed symbols (SPY, IWM, JPM, XOM and the sector ETFs), while the Nasdaq-listed ones are complete.
 
 In Python:
@@ -211,10 +217,11 @@ python/intraday/
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
   strategies/          ORB, VWAPRevert, GammaRegime, the hold benchmark, compare(); python -m intraday.strategies
   live/                runner (the live loop), broker (dry run, moomoo), feed (OpenD bars, replay), journal
-  collect/             collectors: python -m intraday.collect bars | chains | status | check
+  collect/             collectors: python -m intraday.collect bars | chains | allbars | status | check
 scripts/
-  local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch
-  install_local_collector.ps1  the scheduled task that runs it every 10 minutes
+  local_collect.ps1            chain snapshots (or, with -AllBars, every session's bars) from a Windows PC
+  install_local_collector.ps1  the scheduled tasks: chains every 10 minutes, all-session bars daily
+  night_check.py               read-only look at the night session: volume, 1-minute range, spread
   opend_check.py               read-only check of moomoo OpenD
 tests/                 pytest suite
 .github/workflows/     CI and the scheduled collector
