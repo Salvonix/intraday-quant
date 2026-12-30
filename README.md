@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phases 1 (data) and 2 (signals) done; the backtester and two strategies (opening range breakout, VWAP mean reversion) are in; results so far rest on a handful of sessions.
+> Status: phases 1 (data) and 2 (signals) done; the backtester and three strategies (opening range breakout, VWAP mean reversion, dealer-gamma regime) are in; results so far rest on a handful of sessions.
 
 ## Plan
 
@@ -17,7 +17,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
 | 3. Backtester | Started | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward windows (done); walk-forward parameter selection with the strategies |
-| 4. Strategies | Started | Opening range breakout and VWAP mean reversion (done), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
+| 4. Strategies | Started | Opening range breakout, VWAP mean reversion and the dealer-gamma regime (done; the last waits for chain snapshots), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
 | 6. Polish | | Trade journal, design notes, limitations |
 
@@ -144,7 +144,9 @@ metrics.summary(result), result.round_trips
 
 **VWAP mean reversion** (`VWAPRevert`): measures how far the close is from VWAP in VWAP standard deviations (`signals.vwap_zscore`, the "VWAP bands" of trading screens), so one threshold fits a quiet ETF and a jumpy stock. The first close 2 deviations below VWAP (from 10:00, until 15:00) is a buy, with the stop fixed at 3.5 deviations below VWAP; it sells when the close is back at VWAP, at the stop or at the close. Variants: a 2.5-deviation entry, an earlier exit (0.5 deviations short of VWAP), a cap on the stretch (a crash is not a wobble), and the market filter (no buying while SPY trends down).
 
-`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark. Options: `--capital`, `--course basic|advanced`, `--slippage`. On the first 6 clean sessions (2026-12-17 to 12-28), with 10,000 USD and moomoo's basic course:
+**Dealer-gamma regime** (`GammaRegime`): the first strategy that uses the option chains. Dealers long gamma hedge by selling rallies and buying dips, which damps moves; short gamma, they chase moves and amplify them. So the sign of SPY's total dealer gamma (from the latest chain snapshot taken at or before each minute; nothing before the day's first snapshot) picks the strategy for every symbol: the breakout when gamma is negative, VWAP reversion when it is positive. A position stays with the strategy that opened it. With one side switched off it becomes a filter: `GammaRegime(revert=None)` is the breakout traded only on short-gamma minutes. The regime rests on the dealer-positioning assumption of `options_signals.gamma_exposure`. It trades only on sessions with SPY snapshots, which so far means none with stored bars: the first are 2026-12-29 (positive gamma all afternoon: a mean-reversion day) and the sessions the local collector takes from 2026-12-30.
+
+`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark. Options: `--capital`, `--course basic|advanced`, `--slippage`, `--no-options` (skip the dealer-gamma variants, which need optlib). On the first 6 clean sessions (2026-12-17 to 12-28), with 10,000 USD and moomoo's basic course:
 
 | Variant | Round trips | Return | Before costs | Commission (USD) |
 |---|---|---|---|---|
@@ -190,7 +192,7 @@ python/intraday/
   signals.py           bar signals without look-ahead
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
-  strategies/          ORB, VWAPRevert, the hold benchmark, compare(); python -m intraday.strategies
+  strategies/          ORB, VWAPRevert, GammaRegime, the hold benchmark, compare(); python -m intraday.strategies
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 scripts/
   local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch

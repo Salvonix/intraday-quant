@@ -5,6 +5,7 @@
 
 Trades the index ETFs and the stocks of intraday.universe (SPY doubles as the market), on the
 sessions the data checks accept, and prints one row per variant (see intraday.strategies.evaluate).
+The dealer-gamma variants trade only on sessions with SPY chain snapshots; on the others they stay flat.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from intraday import universe
 from intraday.backtest import RiskManager
 from intraday.backtest.costs import moomoo_advanced, moomoo_basic
 from intraday.backtest.data import load_sessions
-from intraday.strategies import ORB, Hold, VWAPRevert
+from intraday.strategies import ORB, GammaRegime, Hold, VWAPRevert
 from intraday.strategies.evaluate import compare
 
 VARIANTS = {
@@ -42,6 +43,8 @@ def main(argv=None) -> int:
     p.add_argument("--capital", type=float, default=10_000.0)
     p.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
     p.add_argument("--slippage", type=float, default=2.0, help="basis points per side")
+    p.add_argument("--no-options", action="store_true",
+                   help="skip the dealer-gamma variants (they need optlib and the chain snapshots)")
     a = p.parse_args(argv)
 
     symbols = list(dict.fromkeys(universe.ETFS + universe.STOCKS))
@@ -51,8 +54,15 @@ def main(argv=None) -> int:
         print(f"  skipped {day}: {why}")
     if not sessions:
         return 1
+    variants = dict(VARIANTS)
+    if not a.no_options:
+        variants.update({
+            "gamma regime (ORB if < 0, VWAP if > 0)": GammaRegime(a.root),
+            "ORB only when gamma < 0": GammaRegime(a.root, revert=None),
+            "VWAP revert only when gamma > 0": GammaRegime(a.root, trend=None),
+        })
     costs = (moomoo_basic if a.course == "basic" else moomoo_advanced)(a.slippage)
-    table = compare(sessions, VARIANTS, RiskManager(capital=a.capital), costs)
+    table = compare(sessions, variants, RiskManager(capital=a.capital), costs)
     pct = ["total_return", "gross_return", "max_drawdown", "win_rate", "alpha"]
     shown = table.copy()
     shown[pct] = (shown[pct] * 100).round(2)
