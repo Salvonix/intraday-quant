@@ -120,6 +120,31 @@ def _minute_grid(bars: dict[str, pd.DataFrame]) -> tuple[pd.DatetimeIndex, dict[
     return pd.to_datetime(grid, utc=True, unit="ns"), rows
 
 
+def decide(wishes: dict, open_dirs: dict, done: set, entries: dict, last: dict, equity: float,
+           gross: float, risk: RiskManager, late: bool) -> dict:
+    """Orders for the next open from the strategy's wishes at this minute; shared with intraday.live.
+
+    ``wishes``: symbol -> (target, stop) at this minute; ``open_dirs``: symbol -> direction of the open
+    position; ``done``: symbols stopped out today; ``entries``: entries made today per symbol;
+    ``last``: last price per symbol; ``gross``: USD in open positions. Returns symbol ->
+    ("enter", signed shares, stop) or ("exit", "signal"). Open positions are never resized.
+    """
+    orders = {}
+    committed = gross                 # USD in positions, plus entries ordered this minute
+    for s, (target, stop) in wishes.items():
+        if s in done:
+            continue
+        if s in open_dirs:
+            if target != open_dirs[s]:
+                orders[s] = ("exit", "signal")
+        elif target != 0 and not late and entries.get(s, 0) < risk.max_entries_per_symbol:
+            shares = risk.shares(target, last[s], stop, equity, committed)
+            if shares:
+                orders[s] = ("enter", shares, stop)
+                committed += abs(shares) * last[s]
+    return orders
+
+
 def run_session(day: date, bars: dict[str, pd.DataFrame], wishes: dict[str, pd.DataFrame], cash: float,
                 costs: CostModel, risk: RiskManager) -> tuple[_Session, pd.Series]:
     """Trade one session; returns its state (trades, round trips, final cash) and the equity curve."""
@@ -175,22 +200,10 @@ def run_session(day: date, bars: dict[str, pd.DataFrame], wishes: dict[str, pd.D
         if st.halted:
             continue
         late = ts.tz_convert(NY).time() >= risk.no_entry_after
-        committed = st.gross()          # USD in positions, plus entries ordered this minute
-        for s in here:
-            if s not in want or s in st.done:
-                continue
-            i = rows[s][key]
-            target = int(want[s][0][i])
-            pos = st.open.get(s)
-            if pos is not None:
-                if target != pos.direction:
-                    st.pending[s] = ("exit", "signal")
-            elif target != 0 and not late and st.entries.get(s, 0) < risk.max_entries_per_symbol:
-                stop = float(want[s][1][i])
-                shares = risk.shares(target, st.last[s], stop, equity, committed)
-                if shares:
-                    st.pending[s] = ("enter", shares, stop)
-                    committed += abs(shares) * st.last[s]
+        now = {s: (int(want[s][0][rows[s][key]]), float(want[s][1][rows[s][key]]))
+               for s in here if s in want}
+        st.pending.update(decide(now, {s: o.direction for s, o in st.open.items()}, st.done, st.entries,
+                                 st.last, equity, st.gross(), risk, late))
     return st, pd.Series(dict(curve), dtype=float)
 
 

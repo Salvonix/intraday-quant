@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phases 1 (data) and 2 (signals) done; the backtester and three strategies (opening range breakout, VWAP mean reversion, dealer-gamma regime) are in; results so far rest on a handful of sessions.
+> Status: phases 1 (data) and 2 (signals) done; the backtester and three strategies (opening range breakout, VWAP mean reversion, dealer-gamma regime) are in; the live runner for moomoo's paper account is ready for its first session; results so far rest on a handful of sessions.
 
 ## Plan
 
@@ -18,7 +18,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
 | 3. Backtester | Started | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward windows (done); walk-forward parameter selection with the strategies |
 | 4. Strategies | Started | Opening range breakout, VWAP mean reversion and the dealer-gamma regime (done; the last waits for chain snapshots), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
-| 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
+| 5. Paper trading | Started | Live runner with dry-run, paper and replay modes, kill switch and journal (done); the same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
 | 6. Polish | | Trade journal, design notes, limitations |
 
 ## Symbols
@@ -165,6 +165,23 @@ Six sessions in a rising week prove nothing about an edge; what they do show is 
 
 Whether any of this holds is for the walk-forward test once months of data exist.
 
+## Paper trading
+
+`intraday.live` runs a strategy through today's session with the backtest's own pieces: the same strategy object, the same risk manager and the same decision function (`backtest.engine.decide`). Every minute, when a bar completes, the strategy's wish at that bar becomes orders, sent at once (the backtest fills them at the next bar's open, which is now). Positions and equity are the runner's own, from its fills, starting from the configured capital (10,000 USD), never from the paper account's 1,000,000 USD.
+
+```
+python -m intraday.live --strategy orb-market --root ..\intraday-quant-data            # dry run: OpenD prices, no orders
+python -m intraday.live --strategy orb-market --root ..\intraday-quant-data --paper    # moomoo paper account
+python -m intraday.live --strategy orb-market --root ..\intraday-quant-data --replay 2026-12-23
+```
+
+- **Modes.** The default dry run reads live bars from OpenD and logs the orders it would send. `--paper` sends market orders to the paper account (`TrdEnv.SIMULATE`). `--live` sends real orders, only after you type `LIVE`; the broker refuses the real environment unless asked this way, and the trade password stays in OpenD. `--replay DAY` runs a stored session through the same loop in seconds, without OpenD; a test checks that a replay makes exactly the backtest's trades.
+- **Strategies:** `orb`, `orb-market` (with the market filter), `vwap` (2.5σ), `gamma` and `gamma-orb` (they read the chain snapshots the local collector writes to `--root` during the session).
+- **Start it before the open**; it waits, trades, closes everything at 15:58 New York (market orders still fill in the session) and stops.
+- **Kill switch:** create the file `runs/live/STOP`, press Ctrl+C, reach the 2% daily loss limit, or hit 3 broker errors: every position is closed at market and nothing more is traded that day. A symbol the account already holds when the runner starts is left alone.
+- **Stops** are watched by the runner (latest price and every completed bar's low or high) and executed at market when touched; the backtest fills them at the stop price, so live stop losses will be a little worse.
+- **Journal:** every wish, order, fill, stop and halt goes to `runs/live/<date>/<strategy>-<mode>.jsonl` (`intraday.live.journal.read` loads it), to compare each live day with the backtest of that day. Replaying 2026-12-23 with `orb-market`: 5 round trips and +15.92 USD (closing at 15:58), against +13.85 USD for the backtest (closing at 16:00), same trades.
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -193,6 +210,7 @@ python/intraday/
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
   strategies/          ORB, VWAPRevert, GammaRegime, the hold benchmark, compare(); python -m intraday.strategies
+  live/                runner (the live loop), broker (dry run, moomoo), feed (OpenD bars, replay), journal
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 scripts/
   local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch

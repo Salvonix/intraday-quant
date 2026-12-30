@@ -78,16 +78,16 @@ def opening_range(bars: pd.DataFrame, minutes: int = 15) -> pd.DataFrame:
     Known only once the range is complete: NaN on the bars inside it, then constant.
     Columns: ``or_high``, ``or_low``, ``or_width`` (as a fraction of the range's midpoint).
     """
-    m = _minute_of_session(bars)
+    m = _minute_of_session(bars).to_numpy()
     inside = m < minutes
-    hi = bars["high"].where(inside).max()
-    lo = bars["low"].where(inside).min()
+    high, low = bars["high"].to_numpy(float), bars["low"].to_numpy(float)
+    hi = high[inside].max() if inside.any() else np.nan
+    lo = low[inside].min() if inside.any() else np.nan
     known = m >= minutes - 1           # the last bar of the range completes it
-    out = pd.DataFrame(index=bars.index)
-    out["or_high"] = np.where(known, hi, np.nan)
-    out["or_low"] = np.where(known, lo, np.nan)
-    out["or_width"] = (out["or_high"] - out["or_low"]) / ((out["or_high"] + out["or_low"]) / 2.0)
-    return out
+    or_high = np.where(known, hi, np.nan)
+    or_low = np.where(known, lo, np.nan)
+    width = (or_high - or_low) / ((or_high + or_low) / 2.0)
+    return pd.DataFrame({"or_high": or_high, "or_low": or_low, "or_width": width}, index=bars.index)
 
 
 def breakout(bars: pd.DataFrame, minutes: int = 15) -> pd.Series:
