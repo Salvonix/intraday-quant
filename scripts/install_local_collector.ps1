@@ -39,8 +39,21 @@ if ($Remove) {
 $script = Join-Path $Repo "scripts\local_collect.ps1"
 if (-not (Test-Path $script)) { throw "not found: $script" }
 
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $Repo `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+# Started through the venv's pythonw.exe (scripts\run_hidden.py), which shows no window at all;
+# powershell.exe started directly by Task Scheduler flashes a console window on every run.
+$pythonw = Join-Path $Repo ".venv\Scripts\pythonw.exe"
+$hidden = Join-Path $Repo "scripts\run_hidden.py"
+function New-CollectorAction([string]$extra) {
+    if ((Test-Path $pythonw) -and (Test-Path $hidden)) {
+        $arguments = ("`"$hidden`" `"$script`" " + $extra).TrimEnd()
+        return New-ScheduledTaskAction -Execute $pythonw -WorkingDirectory $Repo -Argument $arguments
+    }
+    Write-Warning "no ${pythonw}: the task will flash a PowerShell window when it runs"
+    $arguments = ("-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" " +
+                  $extra).TrimEnd()
+    return New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $Repo -Argument $arguments
+}
+$action = New-CollectorAction ""
 
 # Daily at 00:02, repeated every 10 minutes for the whole day (a pattern that works in Windows
 # PowerShell 5.1 as well as 7). Minute 2 keeps runs clear of the GitHub workflow's minute 4.
@@ -58,8 +71,7 @@ Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Settin
 
 # Once a day at 15:07 Tokyo, when the previous New York day is over (midnight New York is 14:00
 # Tokyo in winter, 13:00 in summer): every session's 1-minute bars from OpenD, for the last 5 days.
-$allAction = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $Repo `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -AllBars"
+$allAction = New-CollectorAction "-AllBars"
 $allTrigger = New-ScheduledTaskTrigger -Daily -At "15:07"
 $allSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

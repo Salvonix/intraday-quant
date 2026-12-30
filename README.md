@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File scripts\local_collect.ps1 -Force    # o
 powershell -ExecutionPolicy Bypass -File scripts\install_local_collector.ps1 # the scheduled task
 ```
 
-The task (`intraday-quant chains`) starts the script every 10 minutes; the script exits at once unless the New York session is open (23:30–06:00 Tokyo, 22:30–05:00 in US summer; holidays and early closes from the calendar), then pulls the data branch, takes a snapshot when one is due, commits and pushes it. It runs while you are logged on and wakes the PC from sleep if wake timers are allowed (Power Options → Sleep → Allow wake timers). Log: `runs\local_collect_<year>-<month>.log`. Remove the task with `install_local_collector.ps1 -Remove`.
+The task (`intraday-quant chains`) starts the script every 10 minutes; the script exits at once unless the New York session is open (23:30–06:00 Tokyo, 22:30–05:00 in US summer; holidays and early closes from the calendar), then pulls the data branch, takes a snapshot when one is due, commits and pushes it. It starts through the venv's `pythonw.exe` (`scripts/run_hidden.py`), so no window flashes on screen. It runs while you are logged on and wakes the PC from sleep if wake timers are allowed (Power Options → Sleep → Allow wake timers). Log: `runs\local_collect_<year>-<month>.log`. Remove the task with `install_local_collector.ps1 -Remove`.
 
 ### Every session, from moomoo OpenD
 
@@ -229,6 +229,7 @@ notebooks/             01-sessions: the sessions study with charts
 scripts/
   local_collect.ps1            chain snapshots (or, with -AllBars, every session's bars) from a Windows PC
   install_local_collector.ps1  the scheduled tasks: chains every 10 minutes, all-session bars daily
+  run_hidden.py                starts them through pythonw.exe, so no window pops up
   night_check.py               read-only look at the night session: volume, 1-minute range, spread
   opend_check.py               read-only check of moomoo OpenD
 tests/                 pytest suite
