@@ -26,6 +26,7 @@ def random_session(seed=1, day="2026-12-22", minutes=390):
 SESSION_SIGNALS = {
     "vwap": signals.vwap,
     "vwap_distance": signals.vwap_distance,
+    "vwap_z": lambda b: signals.vwap_zscore(b)["vwap_z"],
     "opening_range": lambda b: signals.opening_range(b)["or_high"],
     "breakout": signals.breakout,
     "session_return": signals.session_return,
@@ -127,3 +128,17 @@ def test_regime():
     assert r["trend"].iloc[10] == 0                              # opening range not known yet
     assert r["trend"].iloc[-1] == 1                              # above VWAP and above the range
     assert r["session_return"].iloc[-1] == pytest.approx(0.02)
+
+
+def test_vwap_zscore_matches_a_direct_computation():
+    b = random_session(5)
+    out = signals.vwap_zscore(b, min_bars=30)
+    assert out["vwap_z"].iloc[:29].isna().all() and out["vwap_z"].iloc[29:].notna().all()
+    k = 200
+    typ = ((b["high"] + b["low"] + b["close"]) / 3).iloc[:k + 1].to_numpy()
+    w = b["volume"].iloc[:k + 1].to_numpy(float)
+    mean = np.average(typ, weights=w)
+    std = np.sqrt(np.average((typ - mean) ** 2, weights=w))
+    assert out["vwap"].iloc[k] == pytest.approx(mean)
+    assert out["vwap_std"].iloc[k] == pytest.approx(std)
+    assert out["vwap_z"].iloc[k] == pytest.approx((b["close"].iloc[k] - mean) / std)

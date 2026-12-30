@@ -51,6 +51,27 @@ def vwap_distance(bars: pd.DataFrame) -> pd.Series:
     return (bars["close"] / vwap(bars) - 1.0).rename("vwap_distance")
 
 
+def vwap_zscore(bars: pd.DataFrame, min_bars: int = 30) -> pd.DataFrame:
+    """How many VWAP standard deviations the close is from VWAP.
+
+    The deviation is the volume-weighted standard deviation of the typical price around VWAP since the
+    open (the "VWAP bands" on trading screens). NaN for the first ``min_bars`` bars, while it rests on
+    too few prices. Columns: ``vwap``, ``vwap_std``, ``vwap_z``.
+    """
+    typical = (bars["high"] + bars["low"] + bars["close"]) / 3.0
+    vol = bars["volume"].astype(float)
+    cum_vol = vol.cumsum()
+    v = vwap(bars)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        var = (vol * typical**2).cumsum() / cum_vol - v**2
+    std = np.sqrt(var.clip(lower=0.0)).where(cum_vol > 0)
+    std = std.where(pd.Series(np.arange(len(bars)) >= min_bars - 1, index=bars.index))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = (bars["close"] - v) / std
+    z = z.where(std > 0)
+    return pd.DataFrame({"vwap": v, "vwap_std": std, "vwap_z": z}, index=bars.index)
+
+
 def opening_range(bars: pd.DataFrame, minutes: int = 15) -> pd.DataFrame:
     """High and low of the session's first ``minutes`` minutes.
 

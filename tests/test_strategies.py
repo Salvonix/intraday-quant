@@ -5,10 +5,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from intraday import store
+from intraday import signals, store
 from intraday.backtest import RiskManager, run
 from intraday.backtest.costs import zero_cost
-from intraday.strategies import ORB, Hold
+from intraday.strategies import ORB, Hold, VWAPRevert
 from intraday.strategies import __main__ as cli
 from intraday.strategies.evaluate import compare
 
@@ -121,3 +121,59 @@ def test_cli(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "2 sessions" in out and "ORB 15m, 2R" in out and "hold SPY" in out
     assert cli.main(["--root", str(tmp_path / "empty")]) == 1
+
+
+# ---------------------------------------------------------------- VWAP mean reversion
+
+def dip(depth=0.7, recover=True):
+    """An hour swinging slowly 0.3 either side of 100 (within 1.5σ), a dip of ``depth``, then back
+    above 100 or further down."""
+    calm = 100 + 0.3 * np.sin(2 * np.pi * np.arange(60) / 20)
+    down = np.linspace(100, 100 - depth, 6)[1:]
+    after = np.linspace(100 - depth, 100.3, 40) if recover else np.linspace(100 - depth, 100 - 4 * depth, 40)
+    return np.r_[calm, down, after, np.full(390 - 105, after[-1])]
+
+
+def test_vwap_revert_buys_the_stretch_and_sells_at_vwap():
+    b = bars(dip())
+    w = VWAPRevert().wishes(b)
+    z = signals.vwap_zscore(b, 30)["vwap_z"].to_numpy()
+    first = int(np.argmax(w["target"].to_numpy() != 0))
+    assert z[first] <= -2.0 and (z[30:first] > -2.0).all()                 # the first close 2σ below
+    zs = signals.vwap_zscore(b, 30)
+    assert w["stop"].iloc[first] == pytest.approx(zs["vwap"].iloc[first] - 3.5 * zs["vwap_std"].iloc[first])
+    back = first + 1 + int(np.argmax(z[first + 1:] >= 0))
+    assert (w["target"].iloc[first:back] == 1).all() and (w["target"].iloc[back:] == 0).all()
+
+
+def test_vwap_revert_backtest_profit_and_stop():
+    win = run([(date(2026, 12, 22), {"SPY": bars(dip()), "X": bars(dip())})], VWAPRevert(), RISK, zero_cost())
+    assert win.round_trips["exit_reason"].iloc[0] == "signal" and win.daily["pnl"].iloc[0] > 0
+    lose = run([(date(2026, 12, 22), {"SPY": bars(dip()), "X": bars(dip(1.0, recover=False))})], VWAPRevert(),
+               RISK, zero_cost())
+    assert lose.round_trips["exit_reason"].iloc[0] == "stop"
+
+
+def test_vwap_revert_filters_and_cutoffs():
+    assert (VWAPRevert(max_z=2.0).wishes(bars(dip(depth=10)))["target"] == 0).all()      # a crash, skipped
+    assert (VWAPRevert(last_entry_minute=60).wishes(bars(dip()))["target"] == 0).all()   # dip comes later
+    spy_down = bars(path(np.linspace(99.5, 92, 375)))
+    w = VWAPRevert(with_market=True)(None, {"SPY": spy_down, "X": bars(dip())}, {})
+    assert (w["X"]["target"] == 0).all()
+    assert (VWAPRevert()(None, {"SPY": spy_down, "X": bars(dip())}, {})["X"]["target"] != 0).any()
+
+
+def test_vwap_revert_short_side():
+    up = 200 - dip()                                   # a spike above VWAP
+    assert not (VWAPRevert().wishes(bars(up))["target"] == -1).any()
+    assert (VWAPRevert(sides="both").wishes(bars(up))["target"] == -1).any()
+
+
+def test_vwap_revert_no_look_ahead():
+    base = bars(dip())
+    full = VWAPRevert().wishes(base)
+    for k in (40, 75, 150):
+        changed = base.copy()
+        changed.loc[k + 1:, ["open", "high", "low", "close"]] *= 0.9
+        changed.loc[k + 1:, "volume"] = 7
+        assert full.iloc[:k + 1].equals(VWAPRevert().wishes(changed).iloc[:k + 1])

@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phases 1 (data) and 2 (signals) done; the backtester and the first strategy (opening range breakout) are in; results so far rest on a handful of sessions.
+> Status: phases 1 (data) and 2 (signals) done; the backtester and two strategies (opening range breakout, VWAP mean reversion) are in; results so far rest on a handful of sessions.
 
 ## Plan
 
@@ -17,7 +17,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
 | 3. Backtester | Started | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward windows (done); walk-forward parameter selection with the strategies |
-| 4. Strategies | Started | Opening range breakout (done), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
+| 4. Strategies | Started | Opening range breakout and VWAP mean reversion (done), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | | The same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
 | 6. Polish | | Trade journal, design notes, limitations |
 
@@ -71,6 +71,7 @@ chain = store.load_chain("SPY", root="data")       # the latest snapshot (or at=
 | Signal | What it measures |
 |---|---|
 | `vwap`, `vwap_distance` | Volume-weighted average price since the open (typical price), and how far the close is from it |
+| `vwap_zscore` | Distance from VWAP in VWAP standard deviations (volume-weighted spread of prices since the open; NaN for the first 30 bars) |
 | `opening_range`, `breakout` | High and low of the first 15 minutes (known once complete), and whether the close is above (+1), below (-1) or inside it |
 | `relative_volume` | Volume so far today against the average up to the same minute in past sessions (1.0 = normal) |
 | `realized_vol` | Annualized volatility of 1-minute returns over the last 30 bars |
@@ -141,6 +142,8 @@ metrics.summary(result), result.round_trips
 
 **Opening range breakout** (`ORB`): the high and low of the first 15 minutes form the range; the first close above it is a buy (the next minute's open), with the stop at the range low and a take-profit at 2 times the risk; flat by the close either way, one try per symbol a day. Variants: a 30-minute range, holding to the close, the stop at the range's midpoint, and filters at the breakout minute: range width, relative volume, and the market's direction (SPY above its VWAP and its own range). `sides="both"` adds the mirror-image short.
 
+**VWAP mean reversion** (`VWAPRevert`): measures how far the close is from VWAP in VWAP standard deviations (`signals.vwap_zscore`, the "VWAP bands" of trading screens), so one threshold fits a quiet ETF and a jumpy stock. The first close 2 deviations below VWAP (from 10:00, until 15:00) is a buy, with the stop fixed at 3.5 deviations below VWAP; it sells when the close is back at VWAP, at the stop or at the close. Variants: a 2.5-deviation entry, an earlier exit (0.5 deviations short of VWAP), a cap on the stretch (a crash is not a wobble), and the market filter (no buying while SPY trends down).
+
 `python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark. Options: `--capital`, `--course basic|advanced`, `--slippage`. On the first 6 clean sessions (2026-12-17 to 12-28), with 10,000 USD and moomoo's basic course:
 
 | Variant | Round trips | Return | Before costs | Commission (USD) |
@@ -149,8 +152,16 @@ metrics.summary(result), result.round_trips
 | ORB 15m, 2R | 39 | +0.90% | +3.06% | 185 |
 | ORB 15m, 2R, with market | 22 | +1.67% | +2.90% | 113 |
 | ORB 15m, 2R, stop at mid | 50 | -0.72% | +2.61% | 256 |
+| VWAP revert 2σ | 28 | -0.94% | +0.93% | 162 |
+| VWAP revert 2.5σ | 13 | -0.28% | +0.66% | 82 |
 
-Six sessions in a rising week prove nothing about an edge; what they do show is the cost structure: commission and slippage took two thirds of the plain breakout's gross result, and the market filter kept most of the gross with half the trades. Whether that holds is for the walk-forward test once months of data exist.
+Six sessions in a rising week prove nothing about an edge; what they do show is the shape of each strategy and the weight of costs:
+
+- Commission and slippage took two thirds of the plain breakout's gross result; the market filter kept most of the gross with half the trades.
+- The breakout's 2R target was almost never reached: 32 of its 39 trades ended at the close (+0.53% on average), 6 at the stop (-1.13%).
+- VWAP reversion has the classic mean-reversion shape: 17 small wins back at VWAP (+0.13% each after costs, held about 35 minutes) against 9 stops (-0.62% each, within about 7 minutes). Gross it made money; a round trip's 0.26% of commission plus slippage is larger than its typical win, so net it lost. A wider entry halves the trades and the loss.
+
+Whether any of this holds is for the walk-forward test once months of data exist.
 
 ## Install and test
 
@@ -179,7 +190,7 @@ python/intraday/
   signals.py           bar signals without look-ahead
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
-  strategies/          ORB, the hold benchmark, compare(); python -m intraday.strategies
+  strategies/          ORB, VWAPRevert, the hold benchmark, compare(); python -m intraday.strategies
   collect/             collectors: python -m intraday.collect bars | chains | status | check
 scripts/
   local_collect.ps1            chain snapshots from a Windows PC, pushed to the data branch

@@ -17,7 +17,7 @@ from intraday import universe
 from intraday.backtest import RiskManager
 from intraday.backtest.costs import moomoo_advanced, moomoo_basic
 from intraday.backtest.data import load_sessions
-from intraday.strategies import ORB, Hold
+from intraday.strategies import ORB, Hold, VWAPRevert
 from intraday.strategies.evaluate import compare
 
 VARIANTS = {
@@ -28,6 +28,11 @@ VARIANTS = {
     "ORB 15m, 2R, stop at mid": ORB(stop="mid"),
     "ORB 15m, 2R, with market": ORB(with_market=True),
     "ORB 15m, 2R, rel. volume >= 1.5": ORB(min_rvol=1.5),
+    "VWAP revert 2σ": VWAPRevert(),
+    "VWAP revert 2σ, exit at -0.5σ": VWAPRevert(exit_z=0.5),
+    "VWAP revert 2.5σ": VWAPRevert(entry_z=2.5, stop_z=4.0),
+    "VWAP revert 2σ, with market": VWAPRevert(with_market=True),
+    "VWAP revert 2σ, max 3σ": VWAPRevert(max_z=3.0),
 }
 
 
