@@ -150,6 +150,8 @@ metrics.summary(result), result.round_trips
 
 **VWAP mean reversion** (`VWAPRevert`): measures how far the close is from VWAP in VWAP standard deviations (`signals.vwap_zscore`, the "VWAP bands" of trading screens), so one threshold fits a quiet ETF and a jumpy stock. The first close 2 deviations below VWAP (from 10:00, until 15:00) is a buy, with the stop fixed at 3.5 deviations below VWAP; it sells when the close is back at VWAP, at the stop or at the close. Variants: a 2.5-deviation entry, an earlier exit (0.5 deviations short of VWAP), a cap on the stretch (a crash is not a wobble), and the market filter (no buying while SPY trends down).
 
+**Round two** (built on what the first round showed: few trades, large moves): **gap and go / gap fade** (`Gap`) trades only stocks that open 2% or more from yesterday's close, five minutes in, with a pre-market volume filter from the all-session data (heavy volume to follow a gap, light volume to fade it back to yesterday's close); **relative strength** (`RelativeStrength`) buys at 10:30 the stock furthest ahead of SPY and of its sector ETF since yesterday's close, held to the close; **intraday momentum** (`IntradayMomentum`) buys SPY or QQQ for the last half hour when the morning (yesterday's close to 10:00) rose at least 0.5%, after Gao, Han, Li and Zhou (2018); **quiet breakout** (`QuietBreakout`) trades the opening range breakout only after a narrow day (yesterday's range under 0.7 times the 14-day ATR) or, with optlib, when SPY's expected move from the last option snapshot before the open is at least 0.8%. Not built yet: earnings-day drift (needs an earnings calendar) and multi-day rebounds (the engine is flat by every close).
+
 **Dealer-gamma regime** (`GammaRegime`): the first strategy that uses the option chains. Dealers long gamma hedge by selling rallies and buying dips, which damps moves; short gamma, they chase moves and amplify them. So the sign of SPY's total dealer gamma (from the latest chain snapshot taken at or before each minute; nothing before the day's first snapshot) picks the strategy for every symbol: the breakout when gamma is negative, VWAP reversion when it is positive. A position stays with the strategy that opened it. With one side switched off it becomes a filter: `GammaRegime(revert=None)` is the breakout traded only on short-gamma minutes. The regime rests on the dealer-positioning assumption of `options_signals.gamma_exposure`. It trades only on sessions with SPY snapshots, which so far means none with stored bars: the first are 2026-12-29 (positive gamma all afternoon: a mean-reversion day) and the sessions the local collector takes from 2026-12-30.
 
 `python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark, then a **walk-forward** test: on each window of 20 sessions it chooses the variant with the best return (or to stay flat, if everything lost; a filter that traded on fewer than 5 of the sessions is not eligible) and holds it for the next 5, so every result in that part is out of sample. Regular-session bars come from the OpenD all-session data where stored (late October on) and from Yahoo otherwise (`--source auto|bars|allbars`); the two agree to the cent. Options: `--capital`, `--course basic|advanced`, `--slippage`, `--train`, `--test`, `--no-options` (skip the dealer-gamma variants, which need optlib).
@@ -168,8 +170,16 @@ metrics.summary(result), result.round_trips
 | VWAP revert 2σ | 284 | -21.8% | -5.6% | Rejected: loses before costs |
 | VWAP revert 2σ, with market | 139 | -10.3% | -0.8% | Rejected: about flat before costs, costs sink it |
 | Dealer-gamma regime | 5 | -0.3% | 0.0% | Not judged: chain snapshots exist for one session |
+| **Round two: few trades, large moves** | | | | |
+| Gap and go 2% | 24 | -1.1% | +0.5% | Gross edge too small for the costs |
+| Gap fade 2% | 52 | -2.1% | +1.3% | Gross edge too small for the costs |
+| Gap fade 2%, quiet pre-market (< 1x usual volume) | 13 | **+0.5%** | +1.5% | The only one positive after costs; 13 trades prove nothing |
+| Relative strength at 10:30, top 1 | 46 | -2.2% | +0.6% | Gross edge too small for the costs |
+| Intraday momentum, SPY/QQQ, morning ≥ 0.5% | 28 | -2.4% | -0.6% | Rejected: the last half hour did not follow |
+| Quiet breakout (yesterday < 0.7 ATR) | 78 | -3.2% | +1.6% | Chosen by walk-forward twice, then lost on the test days |
+| Breakout when SPY's expected move ≥ 0.8% (optlib) | 0 | | | Not judged: needs chain snapshots from before the open |
 
-Walk-forward chose **to stay flat** in every one of its 5 windows: no variant had made money over the 20 sessions before. Before costs, the selection would have lost 0.8% over the 25 test sessions. No variant has an edge in this period even before commission, and commission (0.264% a round trip) multiplies every loss: the plain breakout paid 1,240 USD in commission on 10,000 USD in ten weeks. Two lessons that hold whatever the period: a strategy for this account must trade rarely, and only on moves several times larger than 0.3%. The dealer-gamma regime, the one idea that uses the options market, waits for the chain snapshots the local collector takes each session.
+With the first round only, walk-forward chose **to stay flat** in every one of its 5 windows: no variant had made money over the 20 sessions before. With round two added it stayed flat twice, chose the quiet breakout twice (losing 1.0% and 2.8% on the test days) and the quiet gap fade once (flat): -3.8% out of sample against -2.9% for holding SPY. Round two moved the gross results from negative to slightly positive, which is the right direction, but none clears the costs reliably. Before costs, the selection would have lost 0.8% over the 25 test sessions. No variant has an edge in this period even before commission, and commission (0.264% a round trip) multiplies every loss: the plain breakout paid 1,240 USD in commission on 10,000 USD in ten weeks. Two lessons that hold whatever the period: a strategy for this account must trade rarely, and only on moves several times larger than 0.3%. The dealer-gamma regime, the one idea that uses the options market, waits for the chain snapshots the local collector takes each session.
 
 ## Paper trading
 
@@ -221,7 +231,8 @@ python/intraday/
   signals.py           bar signals without look-ahead
   options_signals.py   implied vol, expected move, implied vs realized, dealer gamma (optlib)
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
-  strategies/          ORB, VWAPRevert, GammaRegime, the hold benchmark, compare(); python -m intraday.strategies
+  strategies/          ORB, VWAPRevert, GammaRegime, Gap, RelativeStrength, IntradayMomentum, QuietBreakout,
+                       the hold benchmark, compare() and walk_forward(); python -m intraday.strategies
   live/                runner (the live loop), broker (dry run, moomoo), feed (OpenD bars, replay), journal
   research/            sessions: how far each US session moves, and whether one predicts the next
 notebooks/             01-sessions: the sessions study with charts

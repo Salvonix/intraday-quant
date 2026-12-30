@@ -18,7 +18,16 @@ from intraday import universe
 from intraday.backtest import RiskManager
 from intraday.backtest.costs import moomoo_advanced, moomoo_basic
 from intraday.backtest.data import load_sessions
-from intraday.strategies import ORB, GammaRegime, Hold, VWAPRevert
+from intraday.strategies import (
+    ORB,
+    GammaRegime,
+    Gap,
+    Hold,
+    IntradayMomentum,
+    QuietBreakout,
+    RelativeStrength,
+    VWAPRevert,
+)
 from intraday.strategies.evaluate import compare, out_of_sample_table, walk_forward
 
 VARIANTS = {
@@ -35,6 +44,21 @@ VARIANTS = {
     "VWAP revert 2σ, with market": VWAPRevert(with_market=True),
     "VWAP revert 2σ, max 3σ": VWAPRevert(max_z=3.0),
 }
+
+
+def round_two(root: str) -> dict:
+    """Strategies built for few trades and large moves (see the README's Results so far)."""
+    return {
+        "gap and go 2%": Gap("go", 0.02),
+        "gap and go 2%, pre-market volume >= 2x": Gap("go", 0.02, min_pre_rvol=2.0, root=root),
+        "gap fade 2%": Gap("fade", 0.02),
+        "gap fade 2%, pre-market volume < 1x": Gap("fade", 0.02, max_pre_rvol=1.0, root=root),
+        "relative strength 10:30, top 1": RelativeStrength(),
+        "relative strength 10:30, top 2, 1%": RelativeStrength(top=2, min_excess=0.01),
+        "intraday momentum 0.5% (SPY, QQQ)": IntradayMomentum(),
+        "intraday momentum 1% (SPY, QQQ)": IntradayMomentum(min_move=0.01),
+        "quiet breakout (yesterday < 0.7 ATR)": QuietBreakout(),
+    }
 
 
 def main(argv=None) -> int:
@@ -58,12 +82,14 @@ def main(argv=None) -> int:
         print(f"  skipped {day}: {why}")
     if not sessions:
         return 1
-    variants = dict(VARIANTS)
+    variants = dict(VARIANTS) | round_two(a.root)
     if not a.no_options:
         variants.update({
             "gamma regime (ORB if < 0, VWAP if > 0)": GammaRegime(a.root),
             "ORB only when gamma < 0": GammaRegime(a.root, revert=None),
             "VWAP revert only when gamma > 0": GammaRegime(a.root, trend=None),
+            "breakout when SPY expected move >= 0.8%": QuietBreakout(max_range_ratio=None,
+                                                                     min_expected_move=0.008, root=a.root),
         })
     costs = (moomoo_basic if a.course == "basic" else moomoo_advanced)(a.slippage)
     returns: dict = {}
