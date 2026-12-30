@@ -188,6 +188,12 @@ python -m intraday.live --strategy orb-market --root ..\intraday-quant-data --re
 - **Stops** are watched by the runner (latest price and every completed bar's low or high) and executed at market when touched; the backtest fills them at the stop price, so live stop losses will be a little worse.
 - **Journal:** every wish, order, fill, stop and halt goes to `runs/live/<date>/<strategy>-<mode>.jsonl` (`intraday.live.journal.read` loads it), to compare each live day with the backtest of that day. Replaying 2026-12-23 with `orb-market`: 5 round trips and +15.92 USD (closing at 15:58), against +13.85 USD for the backtest (closing at 16:00), same trades.
 
+## Research
+
+`intraday.research.sessions` cuts each trading day of the all-session bars at five checkpoints (the end of the previous evening, 23:00, the end of the night, of the pre-market, of the regular session, New York time) and asks how far each session moves and whether one predicts the next; `python -m intraday.research.sessions --root ..\intraday-quant-data` prints the tables (`--window 15` measures checkpoints as a 15-minute VWAP, which removes the bid-ask bounce of thin nights). `notebooks/01-sessions.ipynb` is the same study with charts; it reads the data folder from `INTRADAY_DATA` (default `../../intraday-quant-data`).
+
+First look, 36 trading days to 2026-12-28: a typical night moves 20 to 170 bp, more than the ~26 bp round trip for most symbols, so size is not the obstacle. Direction is: following the night into the pre-market, or night and pre-market into the regular session, does not beat the costs and is not distinguishable from luck. For several quieter names (AAPL, META, AMZN, SPY) the second half of the night tends to reverse the first, even with VWAP checkpoints, but it is worth a few basis points pooled and rests on a few weeks: to re-run monthly as the data grows.
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -217,6 +223,8 @@ python/intraday/
   backtest/            engine (event loop), risk (sizing and limits), costs (moomoo fees), metrics, data
   strategies/          ORB, VWAPRevert, GammaRegime, the hold benchmark, compare(); python -m intraday.strategies
   live/                runner (the live loop), broker (dry run, moomoo), feed (OpenD bars, replay), journal
+  research/            sessions: how far each US session moves, and whether one predicts the next
+notebooks/             01-sessions: the sessions study with charts
   collect/             collectors: python -m intraday.collect bars | chains | allbars | status | check
 scripts/
   local_collect.ps1            chain snapshots (or, with -AllBars, every session's bars) from a Windows PC
