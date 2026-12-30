@@ -19,7 +19,7 @@ from intraday.backtest import RiskManager
 from intraday.backtest.costs import moomoo_advanced, moomoo_basic
 from intraday.backtest.data import load_sessions
 from intraday.strategies import ORB, GammaRegime, Hold, VWAPRevert
-from intraday.strategies.evaluate import compare
+from intraday.strategies.evaluate import compare, out_of_sample_table, walk_forward
 
 VARIANTS = {
     "hold SPY (benchmark)": Hold("SPY"),
@@ -43,12 +43,16 @@ def main(argv=None) -> int:
     p.add_argument("--capital", type=float, default=10_000.0)
     p.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
     p.add_argument("--slippage", type=float, default=2.0, help="basis points per side")
+    p.add_argument("--source", choices=["auto", "bars", "allbars"], default="auto",
+                   help="regular-session bars: OpenD all-session data where stored, else Yahoo (auto)")
+    p.add_argument("--train", type=int, default=20, help="walk-forward: training sessions per window")
+    p.add_argument("--test", type=int, default=5, help="walk-forward: test sessions per window")
     p.add_argument("--no-options", action="store_true",
                    help="skip the dealer-gamma variants (they need optlib and the chain snapshots)")
     a = p.parse_args(argv)
 
     symbols = list(dict.fromkeys(universe.ETFS + universe.STOCKS))
-    sessions, skipped = load_sessions(a.root, symbols)
+    sessions, skipped = load_sessions(a.root, symbols, source=a.source)
     print(f"{len(sessions)} sessions: {', '.join(str(d) for d, _ in sessions)}")
     for day, why in skipped:
         print(f"  skipped {day}: {why}")
@@ -62,13 +66,27 @@ def main(argv=None) -> int:
             "VWAP revert only when gamma > 0": GammaRegime(a.root, trend=None),
         })
     costs = (moomoo_basic if a.course == "basic" else moomoo_advanced)(a.slippage)
-    table = compare(sessions, variants, RiskManager(capital=a.capital), costs)
+    returns: dict = {}
+    table = compare(sessions, variants, RiskManager(capital=a.capital), costs, returns_out=returns)
     pct = ["total_return", "gross_return", "max_drawdown", "win_rate", "alpha"]
     shown = table.copy()
     shown[pct] = (shown[pct] * 100).round(2)
     with pd.option_context("display.width", 200, "display.max_columns", 20):
         print(shown.round(2).rename(columns={c: c + " %" for c in pct}).to_string())
     print("\nA few weeks of sessions: differences between rows are mostly noise.")
+    if len(sessions) >= a.train + a.test:
+        windows, oos = walk_forward(returns, a.train, a.test, exclude=("hold SPY (benchmark)",))
+        print(f"\nWalk-forward: choose the best variant on {a.train} sessions, hold it for the next {a.test}")
+        shown = windows.copy()
+        shown[["train_return", "test_return"]] = (shown[["train_return", "test_return"]] * 100).round(2)
+        with pd.option_context("display.width", 200, "display.max_colwidth", 40):
+            shown = shown.rename(columns={"train_return": "train %", "test_return": "test %"})
+            print(shown.to_string(index=False))
+            oos_table = out_of_sample_table(returns, oos)
+            print(f"\nOver the {len(oos)} out-of-sample sessions (%):")
+            print((oos_table * 100).round(2).to_string())
+    else:
+        print(f"\nWalk-forward needs at least {a.train + a.test} sessions ({len(sessions)} so far).")
     return 0
 
 

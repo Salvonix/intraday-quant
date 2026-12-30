@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phases 1 (data) and 2 (signals) done; the backtester and three strategies (opening range breakout, VWAP mean reversion, dealer-gamma regime) are in; the live runner for moomoo's paper account is ready for its first session; results so far rest on a handful of sessions.
+> Status: phases 1 (data) and 2 (signals) done; the backtester and three strategies (opening range breakout, VWAP mean reversion, dealer-gamma regime) are in; the live runner for moomoo's paper account is ready for its first session; on 49 sessions no strategy beats its costs, or even breaks even before them (see Results so far).
 
 ## Plan
 
@@ -16,7 +16,7 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 |---|---|---|
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
-| 3. Backtester | Started | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward windows (done); walk-forward parameter selection with the strategies |
+| 3. Backtester | Done | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward selection |
 | 4. Strategies | Started | Opening range breakout, VWAP mean reversion and the dealer-gamma regime (done; the last waits for chain snapshots), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
 | 5. Paper trading | Started | Live runner with dry-run, paper and replay modes, kill switch and journal (done); the same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
 | 6. Polish | | Trade journal, design notes, limitations |
@@ -152,24 +152,24 @@ metrics.summary(result), result.round_trips
 
 **Dealer-gamma regime** (`GammaRegime`): the first strategy that uses the option chains. Dealers long gamma hedge by selling rallies and buying dips, which damps moves; short gamma, they chase moves and amplify them. So the sign of SPY's total dealer gamma (from the latest chain snapshot taken at or before each minute; nothing before the day's first snapshot) picks the strategy for every symbol: the breakout when gamma is negative, VWAP reversion when it is positive. A position stays with the strategy that opened it. With one side switched off it becomes a filter: `GammaRegime(revert=None)` is the breakout traded only on short-gamma minutes. The regime rests on the dealer-positioning assumption of `options_signals.gamma_exposure`. It trades only on sessions with SPY snapshots, which so far means none with stored bars: the first are 2026-12-29 (positive gamma all afternoon: a mean-reversion day) and the sessions the local collector takes from 2026-12-30.
 
-`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark. Options: `--capital`, `--course basic|advanced`, `--slippage`, `--no-options` (skip the dealer-gamma variants, which need optlib). On the first 6 clean sessions (2026-12-17 to 12-28), with 10,000 USD and moomoo's basic course:
+`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark, then a **walk-forward** test: on each window of 20 sessions it chooses the variant with the best return (or to stay flat, if everything lost; a filter that traded on fewer than 5 of the sessions is not eligible) and holds it for the next 5, so every result in that part is out of sample. Regular-session bars come from the OpenD all-session data where stored (late October on) and from Yahoo otherwise (`--source auto|bars|allbars`); the two agree to the cent. Options: `--capital`, `--course basic|advanced`, `--slippage`, `--train`, `--test`, `--no-options` (skip the dealer-gamma variants, which need optlib).
 
-| Variant | Round trips | Return | Before costs | Commission (USD) |
+### Results so far
+
+49 sessions, 2026-10-20 to 12-29, 13 symbols, 10,000 USD, moomoo basic course plus 2 bp slippage a side:
+
+| Variant | Round trips | After costs | Before costs | Verdict |
 |---|---|---|---|---|
-| hold SPY | 6 | +0.55% | +0.95% | 35 |
-| ORB 15m, 2R | 39 | +0.90% | +3.06% | 185 |
-| ORB 15m, 2R, with market | 22 | +1.67% | +2.90% | 113 |
-| ORB 15m, 2R, stop at mid | 50 | -0.72% | +2.61% | 256 |
-| VWAP revert 2σ | 28 | -0.94% | +0.93% | 162 |
-| VWAP revert 2.5σ | 13 | -0.28% | +0.66% | 82 |
+| hold SPY (benchmark, 25% position) | 49 | -4.9% | -1.6% | A falling stretch for the market's intraday moves |
+| ORB 15m, 2R | 300 | -19.2% | -5.5% | Rejected: loses before costs |
+| ORB 30m, 2R | 225 | -13.0% | -1.9% | Rejected: loses before costs |
+| ORB 15m, 2R, with market | 219 | -13.5% | -2.2% | Rejected: loses before costs |
+| ORB, relative volume ≥ 1.5 | 49 | -5.3% | -2.9% | Rejected: few trades, still losing |
+| VWAP revert 2σ | 284 | -21.8% | -5.6% | Rejected: loses before costs |
+| VWAP revert 2σ, with market | 139 | -10.3% | -0.8% | Rejected: about flat before costs, costs sink it |
+| Dealer-gamma regime | 5 | -0.3% | 0.0% | Not judged: chain snapshots exist for one session |
 
-Six sessions in a rising week prove nothing about an edge; what they do show is the shape of each strategy and the weight of costs:
-
-- Commission and slippage took two thirds of the plain breakout's gross result; the market filter kept most of the gross with half the trades.
-- The breakout's 2R target was almost never reached: 32 of its 39 trades ended at the close (+0.53% on average), 6 at the stop (-1.13%).
-- VWAP reversion has the classic mean-reversion shape: 17 small wins back at VWAP (+0.13% each after costs, held about 35 minutes) against 9 stops (-0.62% each, within about 7 minutes). Gross it made money; a round trip's 0.26% of commission plus slippage is larger than its typical win, so net it lost. A wider entry halves the trades and the loss.
-
-Whether any of this holds is for the walk-forward test once months of data exist.
+Walk-forward chose **to stay flat** in every one of its 5 windows: no variant had made money over the 20 sessions before. Before costs, the selection would have lost 0.8% over the 25 test sessions. No variant has an edge in this period even before commission, and commission (0.264% a round trip) multiplies every loss: the plain breakout paid 1,240 USD in commission on 10,000 USD in ten weeks. Two lessons that hold whatever the period: a strategy for this account must trade rarely, and only on moves several times larger than 0.3%. The dealer-gamma regime, the one idea that uses the options market, waits for the chain snapshots the local collector takes each session.
 
 ## Paper trading
 

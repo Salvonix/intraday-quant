@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from intraday import store
+from intraday.market_calendar import early_closes, session_close
 from intraday.store import BAR_COLUMNS, NY
 
 ALLBAR_COLUMNS = BAR_COLUMNS + ["session"]
@@ -33,9 +34,19 @@ def allbars_path(root, symbol: str, day: date):
 
 
 def session_of(ts_ny: pd.Series) -> np.ndarray:
-    """The session of each bar, from the New York time of its start."""
+    """The session of each bar, from the New York time of its start.
+
+    The regular session ends at the NYSE close of that day (13:00 on an early-close day, such as the
+    day after Thanksgiving or Christmas Eve); after-hours follow until 20:00.
+    """
     m = (ts_ny.dt.hour * 60 + ts_ny.dt.minute).to_numpy()
-    return np.select([(m >= 20 * 60) | (m < 4 * 60), m < 9 * 60 + 30, m < 16 * 60],
+    days = ts_ny.dt.date.to_numpy()
+    close = np.full(len(m), 16 * 60)
+    for d in set(days):
+        if d in early_closes(d.year):
+            t = session_close(d)
+            close[days == d] = t.hour * 60 + t.minute
+    return np.select([(m >= 20 * 60) | (m < 4 * 60), m < 9 * 60 + 30, m < close],
                      ["overnight", "pre", "regular"], "post")
 
 
@@ -162,7 +173,9 @@ def load_allbars(symbol: str, root, start: date | None = None, end: date | None 
             frames.append(pd.read_parquet(path))
     if not frames:
         return pd.DataFrame(columns=ALLBAR_COLUMNS)
-    return pd.concat(frames, ignore_index=True).sort_values("ts").reset_index(drop=True)
+    out = pd.concat(frames, ignore_index=True).sort_values("ts").reset_index(drop=True)
+    out["session"] = session_of(out["ts"].dt.tz_convert(NY))   # files stored before a labelling fix
+    return out
 
 
 def coverage(root, symbols) -> pd.DataFrame:

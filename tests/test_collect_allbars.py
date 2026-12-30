@@ -110,3 +110,9 @@ def test_a_cut_day_before_the_window_is_not_stored(tmp_path):
     allbars.collect(["QQQ"], tmp_path, days=1, now=NOW, fetch=lambda s, a, b: k)
     assert not allbars.allbars_path(tmp_path, "QQQ", date(2026, 12, 27)).exists()
     assert allbars.allbars_path(tmp_path, "QQQ", date(2026, 12, 28)).exists()
+
+
+def test_early_close_ends_the_regular_session_at_13():
+    times = ["2026-12-24 12:59", "2026-12-24 13:00", "2026-12-23 13:00"]
+    s = pd.Series(pd.to_datetime(times).tz_localize(NY))
+    assert list(allbars.session_of(s)) == ["regular", "post", "regular"]

@@ -233,3 +233,26 @@ def test_walk_forward_windows():
     assert w[0] == ([0, 1, 2, 3], [4, 5]) and w[-1] == ([4, 5, 6, 7], [8, 9]) and len(w) == 3
     tests = [d for _, t in w for d in t]
     assert tests == sorted(set(tests))                                  # no overlap
+
+
+def test_sessions_from_opend_allbars_and_auto(tmp_path):
+    from intraday.collect.allbars import ALLBAR_COLUMNS, allbars_path, session_of
+
+    def all_day(day):
+        ts = pd.date_range(f"{day} 00:00", periods=1440, freq="1min", tz=NY)
+        b = pd.DataFrame({"ts": ts.tz_convert("UTC"), "open": 100.0, "high": 100.1, "low": 99.9,
+                          "close": 100.0, "volume": 10})
+        b["session"] = session_of(ts.to_series(index=b.index))
+        return b[ALLBAR_COLUMNS]
+
+    store.write_parquet(all_day("2026-12-22"), allbars_path(tmp_path, "SPY", date(2026, 12, 22)))
+    store.write_parquet(all_day("2026-12-24"), allbars_path(tmp_path, "SPY", date(2026, 12, 24)))
+    store.write_parquet(bars("2026-12-23"), store.bars_path(tmp_path, "SPY", date(2026, 12, 23)))
+    auto, skipped = load_sessions(tmp_path, ["SPY"])
+    assert [d for d, _ in auto] == [date(2026, 12, d) for d in (22, 23, 24)] and not skipped
+    lengths = {d: len(b["SPY"]) for d, b in auto}
+    assert lengths[date(2026, 12, 22)] == 390 and lengths[date(2026, 12, 24)] == 210     # early close
+    assert [d for d, _ in load_sessions(tmp_path, ["SPY"], source="bars")[0]] == [date(2026, 12, 23)]
+    assert len(load_sessions(tmp_path, ["SPY"], source="allbars")[0]) == 2
+    with pytest.raises(ValueError):
+        load_sessions(tmp_path, ["SPY"], source="nope")

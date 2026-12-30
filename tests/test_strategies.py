@@ -177,3 +177,24 @@ def test_vwap_revert_no_look_ahead():
         changed.loc[k + 1:, ["open", "high", "low", "close"]] *= 0.9
         changed.loc[k + 1:, "volume"] = 7
         assert full.iloc[:k + 1].equals(VWAPRevert().wishes(changed).iloc[:k + 1])
+
+
+# ---------------------------------------------------------------- walk-forward selection
+
+def test_walk_forward_picks_on_train_and_judges_on_test():
+    from intraday.strategies.evaluate import FLAT, out_of_sample_table, walk_forward
+
+    days = pd.bdate_range("2026-11-02", periods=30).date
+    good_then_bad = pd.Series([0.01] * 20 + [-0.04] * 10, index=days)
+    steady = pd.Series([0.001] * 30, index=days)
+    quiet = pd.Series([0.0] * 29 + [0.5], index=days)                  # traded once: never chosen
+    rets = {"a": good_then_bad, "b": steady, "quiet": quiet}
+    windows, oos = walk_forward(rets, train=20, test=5)
+    assert list(windows["chosen"]) == ["a", "b"]                       # a won 20..., then lost its lead
+    assert len(oos) == 10 and oos.index.is_monotonic_increasing
+    assert windows["test_return"].iloc[0] == pytest.approx(0.96 ** 5 - 1)
+    t = out_of_sample_table(rets, oos)
+    assert t.index[0] == "walk-forward selection" and FLAT not in t.index
+    losers = {"x": pd.Series([-0.01] * 30, index=days)}
+    w, o = walk_forward(losers, train=20, test=5)
+    assert set(w["chosen"]) == {FLAT} and (o == 0).all()               # all lost: stay out
