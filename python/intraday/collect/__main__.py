@@ -66,12 +66,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.what == "allbars":
         symbols = [s.upper() for s in (a.symbols or universe.ETFS + universe.STOCKS)]
         try:
-            lines, failed = allbars.collect(symbols, a.root, days=a.days)
+            _, failed = allbars.collect(symbols, a.root, days=a.days, echo=lambda x: print(x, flush=True))
         except RuntimeError as exc:
             print(f"allbars: FAILED: {exc}", file=sys.stderr)
             return 1
-        for line in lines:
-            print(line)
         return 1 if failed else 0
 
     if a.what == "chains":

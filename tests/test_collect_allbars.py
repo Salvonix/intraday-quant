@@ -41,8 +41,9 @@ def test_only_finished_new_york_days_are_kept():
 
 def test_collect_stores_once_and_replaces_with_more(tmp_path):
     lines, failed = allbars.collect(["NVDA"], tmp_path, days=3, now=NOW, fetch=lambda s, a, b: klines())
-    assert not failed and len(lines) == 2 and "1440 bars" in lines[1]
+    assert not failed and len(lines) == 3 and "1440 bars" in lines[1]
     assert "overnight=480 pre=330 regular=390 post=240" in lines[1]
+    assert "2 day(s) stored" in lines[2]
     again, _ = allbars.collect(["NVDA"], tmp_path, days=3, now=NOW, fetch=lambda s, a, b: klines())
     assert again == ["NVDA: up to date"]
     short = klines().iloc[:-200]                   # an earlier, shorter download of the 28th
@@ -95,3 +96,17 @@ def test_cli_status_shows_allbars(tmp_path, capsys):
 def test_session_of(hhmm, session):
     s = pd.Series([pd.Timestamp(f"2026-12-28 {hhmm}", tz=NY)])
     assert allbars.session_of(s)[0] == session
+
+
+def test_progress_is_echoed(tmp_path):
+    seen = []
+    allbars.collect(["QQQ", "SPY"], tmp_path, days=3, now=NOW, fetch=lambda s, a, b: klines(),
+                    echo=seen.append)
+    assert seen[0].startswith("[1/2] QQQ: downloading") and any(x.startswith("[2/2] SPY") for x in seen)
+
+
+def test_a_cut_day_before_the_window_is_not_stored(tmp_path):
+    k = klines("2026-12-28 00:00", "2026-12-29 19:59")      # the first K-line is 23:59-00:00 of the 27th
+    allbars.collect(["QQQ"], tmp_path, days=1, now=NOW, fetch=lambda s, a, b: k)
+    assert not allbars.allbars_path(tmp_path, "QQQ", date(2026, 12, 27)).exists()
+    assert allbars.allbars_path(tmp_path, "QQQ", date(2026, 12, 28)).exists()

@@ -103,11 +103,21 @@ def opend_fetch(host: str = "127.0.0.1", port: int = 11111) -> tuple[Callable, C
 
 
 def collect(symbols, root, days: int = 5, now: pd.Timestamp | None = None,
-            fetch: Callable | None = None) -> tuple[list[str], list[str]]:
+            fetch: Callable | None = None, echo: Callable[[str], None] | None = None
+            ) -> tuple[list[str], list[str]]:
     """Download the last ``days`` New York days for each symbol and store the complete ones.
 
-    Returns ``(log lines, symbols that failed)``. ``days=60`` or more for the first backfill.
+    Returns ``(log lines, symbols that failed)``. ``days=60`` or more for the first backfill: about
+    30 seconds a symbol, as OpenD serves 1,000 bars a request. ``echo`` (e.g. ``print``) shows each
+    line as it happens.
     """
+    import time as _time
+
+    def say(line: str) -> None:
+        lines.append(line)
+        if echo:
+            echo(line)
+
     now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
     close = None
     if fetch is None:
@@ -116,15 +126,23 @@ def collect(symbols, root, days: int = 5, now: pd.Timestamp | None = None,
     start = end - timedelta(days=days)
     lines, failed = [], []
     try:
-        for s in symbols:
+        for i, s in enumerate(symbols, 1):
+            t0 = _time.monotonic()
+            if echo:
+                echo(f"[{i}/{len(symbols)}] {s}: downloading {start} to {end} ...")
             try:
                 b = to_bars(fetch(s, start, end))
             except Exception as exc:  # one symbol's failure must not stop the others
                 failed.append(s)
-                lines.append(f"{s}: FAILED: {exc}")
+                say(f"{s}: FAILED: {exc}")
                 continue
-            new = store_days(s, complete_days(b, now), root)
-            lines += new or [f"{s}: up to date"]
+            # the first day of the window can be cut (a K-line ending at 00:00 belongs to the day before)
+            done = {d: g for d, g in complete_days(b, now).items() if d >= start}
+            new = store_days(s, done, root)
+            for line in new:
+                say(line)
+            say(f"{s}: {len(new)} day(s) stored, {len(b)} bars downloaded in {_time.monotonic() - t0:.0f} s"
+                if new else f"{s}: up to date")
     finally:
         if close:
             close()
