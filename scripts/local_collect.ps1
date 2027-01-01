@@ -10,8 +10,9 @@
     Each run:
       1. asks the collector whether the New York session is open (with its 15-minute grace); if not,
          it stops at once and writes nothing (no log line, no network);
-      2. updates the data-branch worktree from GitHub (git pull --rebase), so it sees snapshots the
-         GitHub workflow took;
+      2. updates the data-branch worktree from GitHub (git pull --rebase --autostash), so it sees
+         snapshots the GitHub workflow took; changes you left uncommitted in the worktree (a backfill
+         in progress, say) are set aside during the update and put back after, instead of blocking it;
       3. runs  python -m intraday.collect chains  (one snapshot per symbol if the last is 25 minutes old);
       4. commits new snapshots and pushes them, retrying after a rebase if GitHub's workflow pushed first.
 
@@ -103,10 +104,15 @@ if (-not (Test-Path (Join-Path $Store ".git"))) {
     Write-Log "         git fetch origin data; git worktree add ..\intraday-quant-data data"
     exit 1
 }
-if ((Invoke-StoreGit pull --rebase -q origin data) -ne 0) {
+if ((Invoke-StoreGit pull --rebase --autostash -q origin data) -ne 0) {
     Invoke-StoreGit rebase --abort | Out-Null
     Write-Log "error: could not update $Store from GitHub; nothing collected"
+    Write-Log "         (git -C $Store status shows what is in the way)"
     exit 1
+}
+$pending = & git -C $Store status --porcelain -- . ":!$What" 2>$null
+if ($pending) {
+    Write-Log "note: $(@($pending).Count) uncommitted change(s) in $Store outside $What\ (left as they are; commit them when done)"
 }
 
 # ------------------------------------------------------------------ 3. collect
@@ -139,7 +145,7 @@ for ($attempt = 1; $attempt -le 4; $attempt++) {
     # GitHub's workflow pushed in between: put this commit on top of it (different files, no conflict).
     Write-Log "push rejected (attempt $attempt); rebasing on the latest data branch"
     Start-Sleep -Seconds (5 * $attempt)
-    if ((Invoke-StoreGit pull --rebase -q origin data) -ne 0) {
+    if ((Invoke-StoreGit pull --rebase --autostash -q origin data) -ne 0) {
         Invoke-StoreGit rebase --abort | Out-Null
     }
 }
