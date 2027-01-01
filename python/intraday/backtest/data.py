@@ -25,8 +25,26 @@ def _allbars_days(root, symbol: str) -> list[date]:
                   if p.is_dir() and (p / f"{symbol}.parquet").exists())
 
 
+def bounded(b: pd.DataFrame) -> pd.DataFrame:
+    """Widen each bar's high and low to contain its open and close.
+
+    A vendor glitch, not a market event: OpenD's 09:30 bar sometimes reports the opening print as
+    open, high and low with a close above them (XOM on 2026-09-17: 161.83 / 161.83 / 161.83 / 163.32).
+    The data checks still flag such bars in the stored files; loading repairs them so one bad print
+    does not throw away a whole session for every symbol.
+    """
+    if b is None or b.empty:
+        return b
+    b = b.copy()
+    oc = b[["open", "close"]]
+    b["high"] = b["high"].where(b["high"] >= oc.max(axis=1), oc.max(axis=1))
+    b["low"] = b["low"].where(b["low"] <= oc.min(axis=1), oc.min(axis=1))
+    return b
+
+
 def regular_bars(root, symbol: str, day: date, source: str = "auto") -> pd.DataFrame | None:
-    """One symbol's regular-session bars for one day from ``source`` ("bars", "allbars" or "auto")."""
+    """One symbol's regular-session bars for one day from ``source`` ("bars", "allbars" or "auto"),
+    with each bar's high and low widened to contain its open and close (see :func:`bounded`)."""
     if source in ("allbars", "auto"):
         path = allbars_path(root, symbol, day)
         if path.exists():
@@ -34,11 +52,11 @@ def regular_bars(root, symbol: str, day: date, source: str = "auto") -> pd.DataF
             regular = session_of(b["ts"].dt.tz_convert(NY)) == "regular"    # recomputed: early closes
             b = b[regular][BAR_COLUMNS].reset_index(drop=True)
             if len(b):
-                return b
+                return bounded(b)
         if source == "allbars":
             return None
     path = store.bars_path(root, symbol, day)
-    return pd.read_parquet(path) if path.exists() else None
+    return bounded(pd.read_parquet(path)) if path.exists() else None
 
 
 def load_sessions(root, symbols, start: date | None = None, end: date | None = None,

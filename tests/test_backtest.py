@@ -256,3 +256,13 @@ def test_sessions_from_opend_allbars_and_auto(tmp_path):
     assert len(load_sessions(tmp_path, ["SPY"], source="allbars")[0]) == 2
     with pytest.raises(ValueError):
         load_sessions(tmp_path, ["SPY"], source="nope")
+
+
+def test_a_bar_whose_high_and_low_miss_the_close_is_repaired_on_loading(tmp_path):
+    b = bars("2026-12-22")
+    b.loc[0, ["open", "high", "low", "close"]] = [161.83, 161.83, 161.83, 163.32]   # XOM, 2026-09-17
+    store.write_parquet(b, store.bars_path(tmp_path, "SPY", date(2026, 12, 22)))
+    sessions, skipped = load_sessions(tmp_path, ["SPY"])
+    assert not skipped and len(sessions) == 1
+    first = sessions[0][1]["SPY"].iloc[0]
+    assert (first["open"], first["high"], first["low"], first["close"]) == (161.83, 163.32, 161.83, 163.32)

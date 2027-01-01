@@ -8,7 +8,7 @@ It builds signals from 1-minute bars (VWAP, opening range, relative volume, mark
 
 Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) prices options, and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) simulates the market maker on the other side of your trades.
 
-> Status: phases 1 (data) and 2 (signals) done; the backtester and three strategies (opening range breakout, VWAP mean reversion, dealer-gamma regime) are in; the live runner for moomoo's paper account is ready for its first session; on 49 sessions no strategy beats its costs, or even breaks even before them (see Results so far).
+> Status: data, signals, backtester and twelve strategy families are done, and the live runner has traded its first dry sessions through moomoo OpenD. **The answer so far is no:** on a full year (275 sessions, November 2025 to December 2026), no intraday strategy beats its costs on this account, and the one that did on the first 49 sessions was luck (see Results). Next: multi-day strategies, where a trade's expected move is large next to its cost, and months of option chains for the dealer-gamma idea.
 
 ## Plan
 
@@ -17,9 +17,10 @@ Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) pri
 | 1. Data | Done | NYSE calendar and symbol list; collectors for 1-minute bars and SPY/QQQ option chains, run on a schedule and stored on a `data` branch; data checks |
 | 2. Signals | Done | Bar signals (VWAP, opening range, relative volume, ATR, gaps, market regime) and options signals through optlib (implied vol, expected move, implied vs realized vol, dealer gamma); research notebook next |
 | 3. Backtester | Done | Bar-by-bar event loop, costs and slippage, a separate risk manager, metrics and attribution against SPY, walk-forward selection |
-| 4. Strategies | Started | Opening range breakout, VWAP mean reversion and the dealer-gamma regime (done; the last waits for chain snapshots), VWAP mean reversion, a dealer-gamma regime; each with and without its options filter; a table of what was rejected |
+| 4. Strategies | Done | Opening range breakout, VWAP mean reversion, gap and go / fade, relative strength, intraday momentum, quiet breakout, the dealer-gamma regime; each with its filters; judged on a year with walk-forward selection; a table of what was rejected and why |
 | 5. Paper trading | Started | Live runner with dry-run, paper and replay modes, kill switch and journal (done); the same strategies through moomoo OpenD's paper account, with a kill switch; live results compared with the backtest |
-| 6. Polish | | Trade journal, design notes, limitations |
+| 6. Polish | Started | HTML reports with every trade charted (done); design notes, limitations |
+| 7. Multi-day | Next | Strategies held for days or weeks (momentum basket, dividend growth), where costs are a small share of each move |
 
 ## Symbols
 
@@ -56,11 +57,11 @@ The task (`intraday-quant chains`) starts the script every 10 minutes; the scrip
 
 ### Every session, from moomoo OpenD
 
-Since 2026-12 US stocks trade nearly around the clock: a night session (20:00-04:00 New York, 10:00-18:00 Tokyo in winter), the pre-market (04:00-09:30), the regular session and after-hours (16:00-20:00). Yahoo has only the regular session; moomoo OpenD has all of them, about two months back. `python -m intraday.collect allbars --root data --days 60` downloads them for the index ETFs and the 10 stocks and stores each finished New York day as `allbars/<YYYY-MM-DD>/<SYMBOL>.parquet`, with a `session` column (`overnight`, `pre`, `regular`, `post`); a night crosses midnight, so it is the end of one file and the start of the next (`collect.allbars.load_allbars` joins them). Runs are safe to repeat. `scripts/local_collect.ps1 -AllBars` does it and pushes to the data branch; `install_local_collector.ps1` registers it to run daily at 15:07 Tokyo, after midnight in New York, with OpenD running. `scripts/night_check.py` is the read-only look that started it: per hour, volume and 1-minute range, and the spread now.
+Since 2026-12 US stocks trade nearly around the clock: a night session (20:00-04:00 New York, 10:00-18:00 Tokyo in winter), the pre-market (04:00-09:30), the regular session and after-hours (16:00-20:00). Yahoo has only the regular session; moomoo OpenD has all of them, back to November 2025 for this account (it served 400 days when asked). `python -m intraday.collect allbars --root data --days 400` downloads them for the index ETFs and the 10 stocks and stores each finished New York day as `allbars/<YYYY-MM-DD>/<SYMBOL>.parquet`, with a `session` column (`overnight`, `pre`, `regular`, `post`); a night crosses midnight, so it is the end of one file and the start of the next (`collect.allbars.load_allbars` joins them). Runs are safe to repeat. `scripts/local_collect.ps1 -AllBars` does it and pushes to the data branch; `install_local_collector.ps1` registers it to run daily at 15:07 Tokyo, after midnight in New York, with OpenD running. `scripts/night_check.py` is the read-only look that started it: per hour, volume and 1-minute range, and the spread now.
 
 What the first look found (2026-11-01 to 12-29): the night session trades 100 to 1,500 times less volume a minute than the regular session (NVDA and QQQ about 100x, AAPL about 1,400x), moves 1 to 8 basis points a minute against 5 to 16, and quotes tight spreads (1-2 bp) but only a few shares at the best price. The pre-market is far more active than the night. With about 26 bp of commission per round trip, only moves of hours could pay at night: a research question for this data, not something to trade yet.
 
-`python -m intraday.collect check --root data` lists what is wrong with the stored data, per symbol and session, so a backtest never trades on bad data unknowingly. **Errors** (skip the session): a bar outside the session or off the minute grid, duplicate times, high/low not bounding open/close, over 5% of the session's minutes missing, a stale chain. **Warnings** (usable, with care): a few missing minutes, over 2% zero-volume bars, a one-minute move over 3%, fewer than 3 expiries, over 10% of implied vols outside 1%–300%, a chain spot more than 0.5% from the stock's bar close at that minute. Each run's summary includes the check. The first real finding: on the 2026-12-24 early close, Yahoo has no bars after 12:45 for the NYSE-listed symbols (SPY, IWM, JPM, XOM and the sector ETFs), while the Nasdaq-listed ones are complete.
+`python -m intraday.collect check --root data` lists what is wrong with the stored data, per symbol and session, so a backtest never trades on bad data unknowingly. **Errors** (skip the session): a bar outside the session or off the minute grid, duplicate times, high/low not bounding open/close, over 5% of the session's minutes missing, a stale chain. **Warnings** (usable, with care): a few missing minutes, over 2% zero-volume bars, a one-minute move over 3%, fewer than 3 expiries, over 10% of implied vols outside 1%–300%, a chain spot more than 0.5% from the stock's bar close at that minute. Each run's summary includes the check. The first real finding: on the 2026-12-24 early close, Yahoo has no bars after 12:45 for the NYSE-listed symbols (SPY, IWM, JPM, XOM and the sector ETFs), while the Nasdaq-listed ones are complete. The second: OpenD's 09:30 bar sometimes reports the opening print as open, high and low with a higher close (XOM, 2026-09-17). The check still flags it in the stored file; loading bars for a backtest widens such a bar's high and low to contain its open and close (`backtest.data.bounded`), so one bad print does not drop the whole session.
 
 In Python:
 
@@ -154,32 +155,39 @@ metrics.summary(result), result.round_trips
 
 **Dealer-gamma regime** (`GammaRegime`): the first strategy that uses the option chains. Dealers long gamma hedge by selling rallies and buying dips, which damps moves; short gamma, they chase moves and amplify them. So the sign of SPY's total dealer gamma (from the latest chain snapshot taken at or before each minute; nothing before the day's first snapshot) picks the strategy for every symbol: the breakout when gamma is negative, VWAP reversion when it is positive. A position stays with the strategy that opened it. With one side switched off it becomes a filter: `GammaRegime(revert=None)` is the breakout traded only on short-gamma minutes. The regime rests on the dealer-positioning assumption of `options_signals.gamma_exposure`. It trades only on sessions with SPY snapshots, which so far means none with stored bars: the first are 2026-12-29 (positive gamma all afternoon: a mean-reversion day) and the sessions the local collector takes from 2026-12-30.
 
-`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark, then a **walk-forward** test: on each window of 20 sessions it chooses the variant with the best return (or to stay flat, if everything lost; a filter that traded on fewer than 5 of the sessions is not eligible) and holds it for the next 5, so every result in that part is out of sample. Regular-session bars come from the OpenD all-session data where stored (late October on) and from Yahoo otherwise (`--source auto|bars|allbars`); the two agree to the cent. Options: `--capital`, `--course basic|advanced`, `--slippage`, `--train`, `--test`, `--no-options` (skip the dealer-gamma variants, which need optlib).
+`python -m intraday.strategies --root data` runs every variant on the index ETFs and the 10 stocks over the sessions the data checks accept, with `hold SPY` (at the same position size) as the benchmark, then a **walk-forward** test: on each window of 20 sessions it chooses the variant with the best return (or to stay flat, if everything lost; a filter that traded on fewer than 5 of the sessions is not eligible) and holds it for the next 5, so every result in that part is out of sample (`--train 60 --test 20` for a year of data). Regular-session bars come from the OpenD all-session data where stored (November 2025 on) and from Yahoo otherwise (`--source auto|bars|allbars`); the two agree to the cent. Options: `--capital`, `--course basic|advanced`, `--slippage`, `--train`, `--test`, `--no-options` (skip the dealer-gamma variants, which need optlib).
 
-### Results so far
+### Results
 
-49 sessions, 2026-10-20 to 12-29, 13 symbols, 10,000 USD, moomoo basic course plus 2 bp slippage a side:
+275 sessions, 2025-11-25 to 2026-12-30, 13 symbols, 10,000 USD, moomoo basic course plus 2 bp slippage a side (`python -m intraday.strategies --root ..\intraday-quant-data --train 60 --test 20`):
 
-| Variant | Round trips | After costs | Before costs | Verdict |
+| Variant | Round trips | Before costs | After costs | Verdict |
 |---|---|---|---|---|
-| hold SPY (benchmark, 25% position) | 49 | -4.9% | -1.6% | A falling stretch for the market's intraday moves |
-| ORB 15m, 2R | 300 | -19.2% | -5.5% | Rejected: loses before costs |
-| ORB 30m, 2R | 225 | -13.0% | -1.9% | Rejected: loses before costs |
-| ORB 15m, 2R, with market | 219 | -13.5% | -2.2% | Rejected: loses before costs |
-| ORB, relative volume ≥ 1.5 | 49 | -5.3% | -2.9% | Rejected: few trades, still losing |
-| VWAP revert 2σ | 284 | -21.8% | -5.6% | Rejected: loses before costs |
-| VWAP revert 2σ, with market | 139 | -10.3% | -0.8% | Rejected: about flat before costs, costs sink it |
-| Dealer-gamma regime | 5 | -0.3% | 0.0% | Not judged: chain snapshots exist for one session |
-| **Round two: few trades, large moves** | | | | |
-| Gap and go 2% | 24 | -1.1% | +0.5% | Gross edge too small for the costs |
-| Gap fade 2% | 52 | -2.1% | +1.3% | Gross edge too small for the costs |
-| Gap fade 2%, quiet pre-market (< 1x usual volume) | 13 | **+0.5%** | +1.5% | The only one positive after costs; 13 trades prove nothing |
-| Relative strength at 10:30, top 1 | 46 | -2.2% | +0.6% | Gross edge too small for the costs |
-| Intraday momentum, SPY/QQQ, morning ≥ 0.5% | 28 | -2.4% | -0.6% | Rejected: the last half hour did not follow |
-| Quiet breakout (yesterday < 0.7 ATR) | 78 | -3.2% | +1.6% | Chosen by walk-forward twice, then lost on the test days |
-| Breakout when SPY's expected move ≥ 0.8% (optlib) | 0 | | | Not judged: needs chain snapshots from before the open |
+| hold SPY open to close (benchmark, 25% position) | 275 | -1.2% | -16.2% | The market rose over the year, but not during trading hours |
+| ORB 15m, 2R | 1,712 | +1.5% | -60.3% | Rejected: a sliver before costs, 5,548 USD of commission |
+| ORB 30m, 2R | 1,446 | +4.3% | -54.2% | Rejected: costs |
+| ORB 15m, 2R, with market | 1,270 | +5.7% | -47.9% | Rejected: costs |
+| ORB, relative volume ≥ 1.5 | 249 | +1.1% | -12.0% | Rejected: costs |
+| VWAP revert 2σ | 1,586 | -5.6% | -66.1% | Rejected: loses before costs |
+| VWAP revert 2σ, with market | 843 | +1.8% | -43.2% | Rejected: costs |
+| Gap and go 2% | 93 | +6.7% | **+0.7%** | About break-even: the best of the year, not enough to trade |
+| Gap fade 2% | 174 | +4.7% | -6.9% | Rejected: costs |
+| Gap fade 2%, quiet pre-market (< 1x usual volume) | 38 | +0.6% | -2.0% | Rejected: its +0.5% on the first 49 sessions was luck |
+| Relative strength at 10:30, top 2 | 444 | **+10.4%** | -16.4% | The largest gross edge, a third of its costs |
+| Intraday momentum, SPY/QQQ, morning ≥ 0.5% | 137 | -0.2% | -9.2% | Rejected: the last half hour did not follow |
+| Quiet breakout (yesterday < 0.7 ATR) | 478 | -4.1% | -29.9% | Rejected: loses before costs |
+| Dealer-gamma regime and filters | 4-8 | | | Not judged: chain snapshots exist for a handful of sessions |
 
-With the first round only, walk-forward chose **to stay flat** in every one of its 5 windows: no variant had made money over the 20 sessions before. With round two added it stayed flat twice, chose the quiet breakout twice (losing 1.0% and 2.8% on the test days) and the quiet gap fade once (flat): -3.8% out of sample against -2.9% for holding SPY. Round two moved the gross results from negative to slightly positive, which is the right direction, but none clears the costs reliably. Before costs, the selection would have lost 0.8% over the 25 test sessions. No variant has an edge in this period even before commission, and commission (0.264% a round trip) multiplies every loss: the plain breakout paid 1,240 USD in commission on 10,000 USD in ten weeks. Two lessons that hold whatever the period: a strategy for this account must trade rarely, and only on moves several times larger than 0.3%. The dealer-gamma regime, the one idea that uses the options market, waits for the chain snapshots the local collector takes each session.
+**Walk-forward** (choose the best variant on 60 sessions, trade it for the next 20, ten times): -7.3% over the 200 out-of-sample sessions, against -11.9% for holding SPY through each session. It picked gap and go, relative strength, the volume-filtered breakout and the gap fade in turn; nine of the ten picks lost on the sessions that followed. Whatever led one quarter did not lead the next.
+
+What the year says:
+
+- **No intraday strategy here beats its costs on this account.** Several have a real but small edge before costs (relative strength, the breakout with the market filter, gap and go), all smaller than the ~0.3% a round trip costs (0.264% commission plus slippage). The more a variant trades, the worse it ends: the breakouts paid 4,500-6,000 USD in commission on 10,000 USD.
+- **Small samples lie.** On the first 49 sessions the quiet gap fade was the only variant positive after costs, on 13 trades; on the year it loses. The walk-forward selection made the same mistake ten times in a row on a smaller scale.
+- **The market's gains came overnight.** Holding SPY only during the session lost 1.2% before costs over a year in which the index rose: a well-documented effect, and a headwind for any long-only intraday strategy.
+- **What would have to change:** trades whose expected move is several times 0.3%, which means holding for days rather than minutes (phase 7), or information the market does not price in yet; the dealer-gamma regime, the one idea here that uses the options market, needs months of chain snapshots before it can be judged.
+
+The first look, on 49 sessions (2026-10-20 to 12-29), pointed the same way; the full table is in the history of this file.
 
 ## Paper trading
 
@@ -194,6 +202,7 @@ python -m intraday.live --strategy orb-market --root ..\intraday-quant-data --re
 - **Modes.** The default dry run reads live bars from OpenD and logs the orders it would send. `--paper` sends market orders to the paper account (`TrdEnv.SIMULATE`). `--live` sends real orders, only after you type `LIVE`; the broker refuses the real environment unless asked this way, and the trade password stays in OpenD. `--replay DAY` runs a stored session through the same loop in seconds, without OpenD; a test checks that a replay makes exactly the backtest's trades.
 - **Strategies:** `orb`, `orb-market` (with the market filter), `vwap` (2.5σ), `gamma` and `gamma-orb` (they read the chain snapshots the local collector writes to `--root` during the session).
 - **Start it before the open**; it waits, trades, closes everything at 15:58 New York (market orders still fill in the session) and stops.
+- **Started late**, it does not chase signals that began before it was running: a symbol whose wish is already long at the first bar it sees is logged as `missed` and left alone until a fresh signal comes, and an entry whose price is already past its stop is skipped (`skip`). The first late start, with VWAP reversion at 11:09 on 2026-12-31, showed why: it bought four morning signals at once, two of them below their stops, and was stopped out within seconds.
 - **Kill switch:** create the file `runs/live/STOP`, press Ctrl+C, reach the 2% daily loss limit, or hit 3 broker errors: every position is closed at market and nothing more is traded that day. A symbol the account already holds when the runner starts is left alone.
 - **Stops** are watched by the runner (latest price and every completed bar's low or high) and executed at market when touched; the backtest fills them at the stop price, so live stop losses will be a little worse.
 - **Journal:** every wish, order, fill, stop and halt goes to `runs/live/<date>/<strategy>-<mode>.jsonl` (`intraday.live.journal.read` loads it), to compare each live day with the backtest of that day. Replaying 2026-12-23 with `orb-market`: 5 round trips and +15.92 USD (closing at 15:58), against +13.85 USD for the backtest (closing at 16:00), same trades.
@@ -266,3 +275,5 @@ tests/                 pytest suite
 - GitHub runs scheduled workflows late or not at all when it is busy: on 2026-12-29 only 2 of about 13 chain snapshots were taken. Bars are backfilled; missed chain snapshots are not, hence the local collector, which in turn depends on the PC being on.
 - Yahoo's option quotes are snapshots of a delayed feed, good for daily-scale signals (expected move, implied volatility, open interest), not for trading options intraday.
 - Backtests on today's large caps suffer from survivorship bias: companies that fell out of the index are missing.
+- One year is one market: a strategy that lost in this period might work in another, and the reverse. The walk-forward test guards against picking a winner after the fact, not against the period itself.
+- The dealer-gamma strategies are untested: option chains can only be collected going forward, and the first snapshots date from late December 2026.

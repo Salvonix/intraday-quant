@@ -16,6 +16,11 @@ Positions and equity are the runner's own, from its fills, starting from ``risk.
 broker account's balance is never used. A symbol the account already holds when the runner starts is
 left alone (not adopted) and logged.
 
+**Started late** (after the open), the runner does not chase signals that began before it was
+running: a symbol whose wish is already long or short at the first bar it sees is "missed" and left
+alone until its wish goes flat and a fresh signal comes. An entry whose price has already crossed its
+stop is skipped too (the risk would be negative). Both are logged.
+
 Where live differs from the backtest, on purpose or by necessity: stops are executed by this loop at
 market when touched, not at the stop price; market orders fill at whatever the market gives; and the
 day ends at ``flatten_at`` rather than at the closing price.
@@ -74,6 +79,9 @@ class LiveRunner:
         self.round_trips: list[dict] = []
         self._entry_fee: dict[str, float] = {}
         self._last_wanted: dict = {}
+        self.last_decided = None
+        self.armed: set[str] = set()            # symbols seen flat: a new wish for them is a fresh signal
+        self.missed: set[str] = set()           # symbols whose signal began before the runner saw it
 
     # ------------------------------------------------------------------ accounting
 
@@ -241,6 +249,23 @@ class LiveRunner:
                 row = w.iloc[-1]
                 t = int(math.copysign(1, row["target"])) if row["target"] else 0
                 now_w[s] = (t, float(row["stop"]) if "stop" in w and pd.notna(row["stop"]) else math.nan)
+        for s, w in ((s, wishes.get(s)) for s in here):
+            if s in self.armed or s in self.positions:
+                continue
+            prev = 0
+            if self.last_decided is None and w is not None and len(w) > 1:
+                prev = w.iloc[-2]["target"]          # first decision: a signal born this very bar counts
+            t = now_w.get(s, (0, math.nan))[0]
+            if t == 0 or (self.last_decided is None and not prev):
+                self.armed.add(s)
+                self.missed.discard(s)
+            elif s not in self.missed:
+                self.missed.add(s)
+                self.journal.log(now, "missed", symbol=s, detail="signal began before the runner started; "
+                                 "waiting for a fresh one")
+        self.last_decided = latest
+        now_w = {s: (t, st) if (s in self.armed or s in self.positions) else (0, math.nan)
+                 for s, (t, st) in now_w.items()}
         late = pd.Timestamp(latest).tz_convert(NY).time() >= self.risk.no_entry_after
         orders = decide(now_w, {s: p.direction for s, p in self.positions.items()}, self.done, self.entries,
                         self.last, self.equity(), self.gross(), self.risk, late)
@@ -252,4 +277,12 @@ class LiveRunner:
             if order[0] == "exit":
                 self._exit(now, s, order[1])
             else:
+                px, stop = self.last.get(s, math.nan), order[2]
+                direction = 1 if order[1] > 0 else -1
+                if math.isfinite(stop) and px == px and direction * (px - stop) <= 0:
+                    self.journal.log(now, "skip", symbol=s, price=px, stop=stop,
+                                     detail="price already past the stop; waiting for a fresh signal")
+                    self.armed.discard(s)          # once: re-armed when its wish goes flat again
+                    self.missed.add(s)
+                    continue
                 self._enter(now, s, order[1], order[2])

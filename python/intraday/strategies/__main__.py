@@ -105,7 +105,11 @@ def main(argv=None) -> int:
     shown[pct] = (shown[pct] * 100).round(2)
     with pd.option_context("display.width", 200, "display.max_columns", 20):
         print(shown.round(2).rename(columns={c: c + " %" for c in pct}).to_string())
-    print("\nA few weeks of sessions: differences between rows are mostly noise.")
+    if len(sessions) < 100:
+        print("\nA few weeks of sessions: differences between rows are mostly noise.")
+    else:
+        print(f"\n{len(sessions)} sessions. In-sample rows flatter whatever fits this period: "
+              "judge by the walk-forward part below.")
     if len(sessions) >= a.train + a.test:
         windows, oos = walk_forward(returns, a.train, a.test, exclude=("hold SPY (benchmark)",))
         print(f"\nWalk-forward: choose the best variant on {a.train} sessions, hold it for the next {a.test}")

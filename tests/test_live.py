@@ -36,12 +36,17 @@ SLOW = np.r_[RANGE, np.linspace(100.5, 103, 375)]
 FADE = np.r_[RANGE, np.linspace(100.5, 101.5, 10), np.linspace(101.5, 97, 365)]
 
 
-def replay(session, strategy, risk=RISK, flatten_at=time(16, 0), **kw):
-    """Run the live loop minute by minute over one session (a dict of bars, or a ReplayFeed)."""
+def replay(session, strategy, risk=RISK, flatten_at=time(16, 0), start=None, **kw):
+    """Run the live loop minute by minute over one session (a dict of bars, or a ReplayFeed).
+
+    ``start`` ("11:00"): the runner is first called then, as when it is started late.
+    """
     feed = session if isinstance(session, ReplayFeed) else ReplayFeed(session)
     runner = LiveRunner(strategy, risk, kw.pop("broker", None) or DryRunBroker(feed.last_price), feed,
                         kw.pop("journal", None), costs=zero_cost(), flatten_at=flatten_at, **kw)
     open_, close = (pd.Timestamp(t) for t in session_bounds(DAY))
+    if start is not None:
+        open_ = pd.Timestamp(f"{DAY} {start}", tz=NY)
     for now in pd.date_range(open_, close, freq="1min"):
         if runner.step(now.tz_convert("UTC")) == "done":
             break
@@ -210,3 +215,41 @@ def test_waits_for_its_session_and_does_not_end_early():
     assert runner.step(evening_before) == "waiting" and not runner.finished
     assert runner.step(pd.Timestamp("2026-12-22 09:00", tz=NY).tz_convert("UTC")) == "waiting"
     assert runner.step(pd.Timestamp("2026-12-22 10:00", tz=NY).tz_convert("UTC")) == "trading"
+
+
+# ---------------------------------------------------------------- started late
+
+def test_a_late_start_does_not_chase_signals_from_earlier(tmp_path):
+    session = {"SPY": bars(SLOW), "A": bars(RALLY)}
+    on_time = replay(session, ORB(reward=math.inf))
+    assert [t["symbol"] for t in on_time.round_trips] == ["A"]          # A breaks out at 09:46
+    path = tmp_path / "late.jsonl"
+    late = replay(session, ORB(reward=math.inf), start="11:00", journal=Journal(path, echo=False))
+    assert late.round_trips == [] and late.entries == {}
+    events = read(path)
+    missed = events[events["event"] == "missed"]
+    assert list(missed["symbol"]) == ["A"]                              # logged once, not every minute
+
+
+def test_a_late_start_still_takes_a_fresh_signal():
+    # A is flat until 13:00, then breaks out: started at 11:00, the runner should take it
+    quiet = np.r_[RANGE, np.full(195, 100.0), np.linspace(101.5, 108, 180)]
+    session = {"SPY": bars(SLOW), "A": bars(quiet)}
+    late = replay(session, ORB(reward=math.inf), start="11:00")
+    assert [t["symbol"] for t in late.round_trips] == ["A"]
+
+
+class AboveTheStop:
+    """Wants A long from 10:00 with a stop above the price: the entry must be skipped."""
+
+    def __call__(self, day, bars, history):
+        b = bars["A"]
+        late = b["ts"].dt.tz_convert(NY).dt.time >= time(10, 0)
+        return {"A": pd.DataFrame({"ts": b["ts"], "target": late.astype(float), "stop": b["close"] + 1.0})}
+
+
+def test_an_entry_already_past_its_stop_is_skipped(tmp_path):
+    path = tmp_path / "j.jsonl"
+    live = replay({"SPY": bars(SLOW), "A": bars(SLOW)}, AboveTheStop(), journal=Journal(path, echo=False))
+    assert live.round_trips == [] and not live.positions
+    assert (read(path)["event"] == "skip").sum() == 1                   # once, not every minute
